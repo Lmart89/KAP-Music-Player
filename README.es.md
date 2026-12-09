@@ -58,8 +58,9 @@ KAP o con los botones del auricular o el parlante.
 
 ## Instalar
 
-1. **Descarga** este repositorio (*Code → Download ZIP*) y descomprímelo. Los programas de
-   `kap/bin` ya vienen compilados.
+1. **Descarga** `KAP-<fecha>.zip` de la última
+   [versión publicada](https://github.com/Lmart89/KAP-Music-Player/releases/latest) y
+   descomprímelo. Trae solo lo que va al Kindle (`kap/`, `documents/`), la guía y `MD5SUMS`.
 2. **Conecta el Kindle por USB** y copia:
    - la carpeta **`kap`** a la raíz de la unidad del Kindle;
    - **`KAP.sh`** y **`KAP Installer.sh`** (de `documents/`) a la carpeta **`documents`** del Kindle;
