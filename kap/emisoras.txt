@@ -1,0 +1,10 @@
+# Emisoras de KAP: nombre|información|url (una por línea; # comenta).
+# Las leen kapd (para pasar a la siguiente o la anterior) y la pantalla de la radio.
+BBN Radio Español|Bible Broadcasting Network · HE-AAC 64 kbps|http://streams.radiomast.io/475ebed1-595e-4717-b888-64fe8fc6b09f
+BBN Radio English|Bible Broadcasting Network · HE-AAC 64 kbps|http://streams.radiomast.io/844b0a81-f4b9-485e-adaa-aab8d3ea9f7f
+Abiding Radio · Instrumental|AAC 128 kbps|http://streams.abidingradio.com:7800/instrumental
+Abiding Radio · Sacred|AAC 128 kbps|http://streams.abidingradio.com:7820/sacred
+Abiding Radio · Bluegrass Hymns|AAC 128 kbps|http://streams.abidingradio.com:7840/bluegrass
+Abiding Radio · Quiet Meditations|AAC 128 kbps|http://streams.abidingradio.com:7850/quiet
+Abiding Radio · Kids|AAC 128 kbps|http://streams.abidingradio.com:7810/kids
+Abiding Radio · Seasonal|AAC 128 kbps|http://streams.abidingradio.com:7830/seasonal

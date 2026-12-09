@@ -1,0 +1,8 @@
+# lo que se genera al compilar o al empaquetar
+salida/
+mp3dec/kap-mp3dec
+aacdec/kap-aacdec
+__pycache__/
+*.pyc
+*.raw
+*.log

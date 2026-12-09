@@ -1,0 +1,1 @@
+FAAD2 2.11.4, https://github.com/knik0/faad2 (tag 2.11.4, tar.gz sha256 ee479ccbae4a8387ab696e6f21a481bd83fe3881471cafa81b4ae59d7d3aed43). Solo libfaad, include y los avisos de licencia.

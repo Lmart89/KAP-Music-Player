@@ -1,0 +1,66 @@
+"""Arma el paquete de instalación de KAP: pw4/salida/KAP-<fecha>.zip
+
+    python -X utf8 pw4/empaquetar.py
+
+El zip tiene lo que se copia al Kindle por USB, con la misma estructura que su unidad:
+    kap/          → /mnt/us/kap        (programas, app, emisoras, instalar.sh, sistema/kapd.conf)
+    documents/    → /mnt/us/documents  (KAP.sh, KAP Installer.sh)
+    INSTALAR.md   las instrucciones
+Antes, compilar lo que haya cambiado (ver INSTALAR.md, «Compilar desde el código»).
+"""
+import datetime
+import hashlib
+import os
+import zipfile
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+SALIDA = os.path.join(AQUI, "salida")
+LANZADORES = ["KAP.sh", "KAP Installer.sh"]
+# lo que no puede faltar (si falta, el paquete no se arma)
+NECESARIOS = ["bin/kapd", "bin/kap-menu", "bin/kap-mp3dec", "bin/kap-aacdec",
+              "bin/kap-play.sh", "bin/kap-radio.sh", "kap.sh", "kap-menu.sh",
+              "instalar.sh", "emisoras.txt", "sistema/kapd.conf", "app/kap_app.lua", "app/bsh_arranque.lua"]
+# lo que se genera en el Kindle y no debe viajar
+IGNORAR = (".log", ".estado", ".old", ".anterior", ".pyc")
+
+
+def main():
+    kap = os.path.join(AQUI, "kap")
+    faltan = [f for f in NECESARIOS if not os.path.isfile(os.path.join(kap, f))]
+    faltan += [f for f in LANZADORES if not os.path.isfile(os.path.join(AQUI, "documents", f))]
+    if faltan:
+        raise SystemExit("faltan: " + ", ".join(faltan))
+    os.makedirs(SALIDA, exist_ok=True)
+    destino = os.path.join(SALIDA, "KAP-%s.zip" % datetime.date.today().isoformat())
+    lista = []
+    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
+        for raiz, _, archivos in os.walk(kap):
+            for a in sorted(archivos):
+                if a.endswith(IGNORAR):
+                    continue
+                ruta = os.path.join(raiz, a)
+                rel = os.path.relpath(ruta, AQUI).replace(os.sep, "/")
+                info = zipfile.ZipInfo.from_file(ruta, rel)
+                # ejecutables: los programas y los .sh (por si se descomprime en Linux)
+                if rel.startswith("kap/bin/") or rel.endswith(".sh"):
+                    info.external_attr = 0o755 << 16
+                with open(ruta, "rb") as f:
+                    datos = f.read()
+                z.writestr(info, datos, zipfile.ZIP_DEFLATED)
+                lista.append((rel, len(datos), hashlib.md5(datos).hexdigest()))
+        for a in LANZADORES:
+            ruta = os.path.join(AQUI, "documents", a)
+            z.write(ruta, "documents/" + a)
+            with open(ruta, "rb") as f:
+                datos = f.read()
+            lista.append(("documents/" + a, len(datos), hashlib.md5(datos).hexdigest()))
+        z.write(os.path.join(AQUI, "INSTALAR.md"), "INSTALAR.md")
+        # para comprobar en el Kindle: cd /mnt/us && md5sum -c MD5SUMS (las rutas son las del zip)
+        z.writestr("MD5SUMS", "".join("%s  %s\n" % (m, r) for r, _, m in lista))
+    for r, n, _ in lista:
+        print("%9d  %s" % (n, r))
+    print(destino, os.path.getsize(destino), "bytes,", len(lista), "archivos")
+
+
+if __name__ == "__main__":
+    main()

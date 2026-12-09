@@ -1,0 +1,5 @@
+Logo del reproductor (opción A, «nota y ondas»), elegido el 2026-12-03.
+No lleva el nombre: sirve aunque la app cambie de nombre. Escala de grises para tinta electrónica.
+kap-logo.svg es el original (120 × 120); la app usa la misma copia en kap/app/iconos/app.svg.
+icono_lanzador.py dibuja el logo con el nombre debajo (PNG de 1 bit, 1024 x 1536) y escribe
+pw4/documents/KAP.sh con la línea «# Icon:». Si cambia el nombre, cambiar NOMBRE y SUBTITULO ahí.

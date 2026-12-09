@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+kap/bin/kapd binary
+kap/bin/kap-menu binary
+kap/bin/kap-mp3dec binary
+kap/bin/kap-aacdec binary
