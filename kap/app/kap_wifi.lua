@@ -27,6 +27,7 @@ recuerda. En el Kindle abre el puerto en su cortafuegos mientras está encendido
 
 local lfs = require("libs/libkoreader-lfs")
 local logger = require("logger")
+local tr = require("kap_idioma").tr
 
 local M = {}
 
@@ -202,7 +203,7 @@ function Servidor:atender(texto, cliente)
     cliente:settimeout(5)
     local ok, sigue = pcall(function()
         local p = M.leerPeticion(texto)
-        if not p then return self:responder(cliente, 400, TEXTO, "Petición no válida") end
+        if not p then return self:responder(cliente, 400, TEXTO, tr("Invalid request")) end
         if p.ruta == "/entrar" then return self:entrar(cliente, p) end
         if not self:autorizado(p) then
             return self:responder(cliente, 403, "text/html; charset=utf-8", M.paginaEntrar(nil))
@@ -213,11 +214,11 @@ function Servidor:atender(texto, cliente)
         if p.ruta == "/lista" and p.metodo == "GET" then return self:lista(cliente) end
         if p.ruta == "/subir" and p.metodo == "PUT" then return self:subir(cliente, p) end
         if p.ruta == "/eliminar" and p.metodo == "POST" then return self:eliminar(cliente, p) end
-        self:responder(cliente, 404, TEXTO, "No existe")
+        self:responder(cliente, 404, TEXTO, tr("Not found"))
     end)
     if not ok then
         logger.warn("[KAP] wifi:", sigue)
-        pcall(self.responder, self, cliente, 500, TEXTO, "Error en el Kindle")
+        pcall(self.responder, self, cliente, 500, TEXTO, tr("Error on the Kindle"))
     end
     if not (ok and sigue == "sigue") then cliente:close() end
 end
@@ -276,34 +277,34 @@ end
 --- Un MP3 nuevo. Se recibe por trozos (bomba) entre vueltas del bucle de KOReader.
 function Servidor:subir(cliente, p)
     local nombre = M.limpiarNombre(p.consulta.n)
-    if not nombre then return self:responder(cliente, 400, TEXTO, "Nombre no válido") end
-    if not esMp3(nombre) then return self:responder(cliente, 415, TEXTO, "Solo archivos MP3") end
+    if not nombre then return self:responder(cliente, 400, TEXTO, tr("Invalid name")) end
+    if not esMp3(nombre) then return self:responder(cliente, 415, TEXTO, tr("MP3 files only")) end
     local largo = tonumber(p.cabeceras["content-length"] or "")
     if not largo or largo <= 0 or largo > MAX_ARCHIVO then
-        return self:responder(cliente, 411, TEXTO, "Falta el tamaño")
+        return self:responder(cliente, 411, TEXTO, tr("Missing size"))
     end
     local carpeta = self.carpeta()
     if lfs.attributes(carpeta, "mode") ~= "directory" then
-        return self:responder(cliente, 404, TEXTO, "No existe la carpeta de música")
+        return self:responder(cliente, 404, TEXTO, tr("The music folder does not exist"))
     end
     local ruta = carpeta .. "/" .. nombre
     local existe = lfs.attributes(ruta, "mode")
     if existe == "directory" or (existe and p.consulta.reemplazar ~= "1") then
-        return self:responder(cliente, 409, TEXTO, "Ya existe")
+        return self:responder(cliente, 409, TEXTO, "exists") -- (la página lo reconoce por esta palabra)
     end
     if existe and self.en_uso() == ruta then
-        return self:responder(cliente, 409, TEXTO, "Está en el reproductor")
+        return self:responder(cliente, 409, TEXTO, tr("It is in the player"))
     end
     local libre = M.sistema.libre(carpeta)
     if libre and largo > libre - 2 * 1024 * 1024 then
-        return self:responder(cliente, 507, TEXTO, "No cabe en el Kindle")
+        return self:responder(cliente, 507, TEXTO, tr("Not enough space on the Kindle"))
     end
     if (p.cabeceras.expect or ""):lower() == "100-continue" then
         enviar(cliente, "HTTP/1.1 100 Continue\r\n\r\n")
     end
     local tmp = ruta .. ".subiendo"
     local f = io.open(tmp, "wb")
-    if not f then return self:responder(cliente, 500, TEXTO, "No se pudo escribir") end
+    if not f then return self:responder(cliente, 500, TEXTO, tr("Could not write")) end
 
     cliente:settimeout(0)
     self.subidas = self.subidas + 1
@@ -323,7 +324,7 @@ function Servidor:subir(cliente, p)
             self.al_cambio("subida", nombre)
         else
             os.remove(tmp)
-            self:responder(cliente, 500, TEXTO, "No se pudo guardar")
+            self:responder(cliente, 500, TEXTO, tr("Could not save"))
         end
         cliente:close()
     end
@@ -358,11 +359,11 @@ end
 
 function Servidor:eliminar(cliente, p)
     local nombre = M.limpiarNombre(p.consulta.n)
-    if not nombre or not esMp3(nombre) then return self:responder(cliente, 400, TEXTO, "Nombre no válido") end
+    if not nombre or not esMp3(nombre) then return self:responder(cliente, 400, TEXTO, tr("Invalid name")) end
     local ruta = self.carpeta() .. "/" .. nombre
-    if lfs.attributes(ruta, "mode") ~= "file" then return self:responder(cliente, 404, TEXTO, "No existe") end
-    if self.en_uso() == ruta then return self:responder(cliente, 409, TEXTO, "Está en el reproductor") end
-    if not os.remove(ruta) then return self:responder(cliente, 500, TEXTO, "No se pudo eliminar") end
+    if lfs.attributes(ruta, "mode") ~= "file" then return self:responder(cliente, 404, TEXTO, tr("Not found")) end
+    if self.en_uso() == ruta then return self:responder(cliente, 409, TEXTO, tr("It is in the player")) end
+    if not os.remove(ruta) then return self:responder(cliente, 500, TEXTO, tr("Could not delete")) end
     self.al_cambio("eliminada", nombre)
     self:responder(cliente, 200, TEXTO, "OK")
 end
@@ -417,23 +418,47 @@ form button{font-size:16px;padding:10px 24px;border:0;border-radius:8px;backgrou
 ]]
 
 local function documento(titulo, cuerpo)
-    return '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
+    return '<!DOCTYPE html><html lang="' .. require("kap_idioma").lang .. '"><head><meta charset="utf-8">'
         .. '<meta name="viewport" content="width=device-width,initial-scale=1">'
         .. "<title>" .. html(titulo) .. " · KAP</title><style>" .. ESTILO .. "</style></head><body>"
-        .. "<header>" .. M.LOGO .. "<div><b>KAP</b><br><span>Canciones del Kindle</span></div></header>"
+        .. "<header>" .. M.LOGO .. "<div><b>KAP</b><br><span>" .. html(tr("Songs on the Kindle")) .. "</span></div></header>"
         .. "<main>" .. cuerpo .. "</main></body></html>"
 end
 
 function M.paginaEntrar(error)
-    return documento("Entrar", '<form action="/entrar" method="get">'
-        .. "<div>Escribe el código que muestra el Kindle</div>"
+    return documento(tr("Sign in"), '<form action="/entrar" method="get">'
+        .. "<div>" .. html(tr("Type the code shown on the Kindle")) .. "</div>"
         .. '<input name="pin" inputmode="numeric" maxlength="4" autofocus autocomplete="off">'
-        .. (error and '<div class="error">Código incorrecto</div>' or "")
-        .. "<div><button>Entrar</button></div></form>")
+        .. (error and '<div class="error">' .. html(tr("Wrong code")) .. '</div>' or "")
+        .. "<div><button>" .. html(tr("Sign in")) .. "</button></div></form>")
 end
+
+--- Textos del script (se pasan como L, ya traducidos).
+local TEXTOS_JS = {
+    songs = "songs",
+    free = "free",
+    selDups = "Select duplicates",
+    noSongs = "No songs yet",
+    inPlayer = "in the player",
+    hasCopy = "has a copy",
+    maybeDup = "possible duplicate",
+    del = "Delete",
+    delSel = "Delete selected",
+    delOne = "Delete “%1” from the Kindle?",
+    delMany = "Delete %1 songs from the Kindle?",
+    notDeleted = "Not deleted:",
+    uploading = "uploading %1 %",
+    notMp3 = "not an MP3",
+    queued = "queued",
+    lost = "connection lost",
+    replace = "“%1” already exists. Replace it?",
+    skipped = "not uploaded (it already existed)",
+    done = "done",
+}
 
 local SCRIPT = [[
 <script>
+const L=%%L%%;
 const $=s=>document.querySelector(s),cola=$('#cola'),tabla=$('#tabla'),resumen=$('#resumen');
 let archivos=[],ocupado=false,pendientes=[];
 const tam=b=>b<1048576?Math.round(b/1024)+' KB':(b/1048576).toFixed(1)+' MB';
@@ -443,38 +468,38 @@ async function cargar(){let r;try{r=await fetch('/lista',{cache:'no-store'})}cat
 if(r.status==403){location.reload();return}const d=await r.json();archivos=d.archivos;pintar(d)}
 function pintar(d){const dups=archivos.filter(a=>a.dup&&!a.conservar).length;
 let total=archivos.reduce((s,a)=>s+a.t,0);
-resumen.textContent=archivos.length+' canciones · '+tam(total)+(d.libre!=null?' · libre '+tam(d.libre):'');
-$('#dups').disabled=!dups;$('#dups').textContent='Seleccionar duplicados'+(dups?' ('+dups+')':'');
-if(!archivos.length){tabla.innerHTML='<div class="vacia">No hay canciones todavía</div>';marcar();return}
+resumen.textContent=archivos.length+' '+L.songs+' · '+tam(total)+(d.libre!=null?' · '+L.free+' '+tam(d.libre):'');
+$('#dups').disabled=!dups;$('#dups').textContent=L.selDups+(dups?' ('+dups+')':'');
+if(!archivos.length){tabla.innerHTML='<div class="vacia">'+L.noSongs+'</div>';marcar();return}
 tabla.innerHTML='<table>'+archivos.map((a,i)=>'<tr class="'+(a.dup?'dup':'')+'"><td class="c">'+(a.sonando?'':'<input type="checkbox" data-i="'+i+'">')
-+'</td><td class="n">'+esc(a.n)+(a.sonando?'<span class="et son">en el reproductor</span>':'')
-+(a.dup?'<span class="et dup">'+(a.conservar?'tiene copia':'posible duplicado')+'</span>':'')
-+'</td><td class="t">'+tam(a.t)+'</td><td class="e">'+(a.sonando?'':'<button data-i="'+i+'">Eliminar</button>')+'</td></tr>').join('')+'</table>';
++'</td><td class="n">'+esc(a.n)+(a.sonando?'<span class="et son">'+L.inPlayer+'</span>':'')
++(a.dup?'<span class="et dup">'+(a.conservar?L.hasCopy:L.maybeDup)+'</span>':'')
++'</td><td class="t">'+tam(a.t)+'</td><td class="e">'+(a.sonando?'':'<button data-i="'+i+'">'+L.del+'</button>')+'</td></tr>').join('')+'</table>';
 tabla.querySelectorAll('input').forEach(c=>c.onchange=marcar);
 tabla.querySelectorAll('button').forEach(b=>b.onclick=()=>eliminar([archivos[b.dataset.i].n]));marcar()}
 function elegidos(){return Array.from(tabla.querySelectorAll('input:checked')).map(c=>archivos[c.dataset.i].n)}
-function marcar(){const n=elegidos().length;$('#borrar').disabled=!n;$('#borrar').textContent='Eliminar seleccionadas'+(n?' ('+n+')':'')}
+function marcar(){const n=elegidos().length;$('#borrar').disabled=!n;$('#borrar').textContent=L.delSel+(n?' ('+n+')':'')}
 $('#dups').onclick=()=>{tabla.querySelectorAll('input').forEach(c=>{const a=archivos[c.dataset.i];c.checked=a.dup&&!a.conservar});marcar()};
 $('#borrar').onclick=()=>eliminar(elegidos());
 async function eliminar(nombres){if(!nombres.length)return;
-if(!confirm(nombres.length==1?'¿Eliminar «'+nombres[0]+'» del Kindle?':'¿Eliminar '+nombres.length+' canciones del Kindle?'))return;
+if(!confirm(nombres.length==1?L.delOne.replace('%1',nombres[0]):L.delMany.replace('%1',nombres.length)))return;
 let mal=[];for(const n of nombres){try{const r=await fetch('/eliminar?n='+encodeURIComponent(n),{method:'POST'});
 if(r.status==403){location.reload();return}if(r.status!=200)mal.push(n+' ('+(await r.text())+')')}catch(e){sinConexion();break}}
-if(mal.length)alert('No se eliminaron:\n'+mal.join('\n'));cargar()}
+if(mal.length)alert(L.notDeleted+'\n'+mal.join('\n'));cargar()}
 function item(nombre){const d=document.createElement('div');d.className='item';d.innerHTML='<span></span><div class="barra"><div></div></div>';
 d.querySelector('span').textContent=nombre;cola.prepend(d);
 return{pon(t,p,c){d.querySelector('span').textContent=nombre+' — '+t;d.querySelector('.barra div').style.width=p+'%';if(c)d.className='item '+c}}}
 function put(url,f,it){return new Promise(ok=>{const x=new XMLHttpRequest();x.open('PUT',url);
-x.upload.onprogress=e=>{if(e.lengthComputable)it.pon('subiendo '+Math.round(e.loaded*100/e.total)+' %',e.loaded*100/e.total)};
+x.upload.onprogress=e=>{if(e.lengthComputable)it.pon(L.uploading.replace('%1',Math.round(e.loaded*100/e.total)),e.loaded*100/e.total)};
 x.onload=()=>ok(x);x.onerror=()=>ok(null);x.send(f)})}
 async function subirUno(f){const it=item(f.name);
-if(!/\.mp3$/i.test(f.name)){it.pon('no es un MP3',100,'mal');return}
-let url='/subir?n='+encodeURIComponent(f.name);it.pon('en cola',0);
-let x=await put(url,f,it);if(!x){it.pon('se perdió la conexión',100,'mal');sinConexion();return}
-if(x.status==409&&x.responseText=='Ya existe'){if(!confirm('Ya existe «'+f.name+'». ¿Reemplazarlo?')){it.pon('no se subió (ya existía)',100,'mal');return}
-x=await put(url+'&reemplazar=1',f,it);if(!x){it.pon('se perdió la conexión',100,'mal');return}}
+if(!/\.mp3$/i.test(f.name)){it.pon(L.notMp3,100,'mal');return}
+let url='/subir?n='+encodeURIComponent(f.name);it.pon(L.queued,0);
+let x=await put(url,f,it);if(!x){it.pon(L.lost,100,'mal');sinConexion();return}
+if(x.status==409&&x.responseText=='exists'){if(!confirm(L.replace.replace('%1',f.name))){it.pon(L.skipped,100,'mal');return}
+x=await put(url+'&reemplazar=1',f,it);if(!x){it.pon(L.lost,100,'mal');return}}
 if(x.status==403){location.reload();return}
-if(x.status==200){it.pon('listo',100,'ok');cargar()}else it.pon(x.responseText||('error '+x.status),100,'mal')}
+if(x.status==200){it.pon(L.done,100,'ok');cargar()}else it.pon(x.responseText||('error '+x.status),100,'mal')}
 async function subir(lista){pendientes.push(...lista);if(ocupado)return;ocupado=true;
 while(pendientes.length)await subirUno(pendientes.shift());ocupado=false;$('#archivo').value=''}
 $('#archivo').onchange=e=>subir(Array.from(e.target.files));
@@ -484,16 +509,23 @@ zona.addEventListener('drop',e=>subir(Array.from(e.dataTransfer.files)));
 cargar();
 </script>]]
 
+local function textosScript()
+    local partes = {}
+    for k, v in pairs(TEXTOS_JS) do
+        partes[#partes + 1] = string.format("%q:%q", k, tr(v)):gsub("\\\n", "\\n")
+    end
+    return "{" .. table.concat(partes, ",") .. "}"
+end
+
 function M.pagina()
-    return documento("Canciones", '<div class="subir"><label>Subir canciones (MP3)'
+    return documento(tr("Songs"), '<div class="subir"><label>' .. html(tr("Upload songs (MP3)")) .. ''
         .. '<input type="file" id="archivo" multiple accept=".mp3,audio/mpeg"></label>'
-        .. '<div class="ayuda">o arrástralas aquí · la música del Kindle sigue sonando</div></div>'
+        .. '<div class="ayuda">' .. html(tr("or drag them here · the Kindle keeps playing music")) .. '</div></div>'
         .. '<div id="cola"></div>'
-        .. '<div id="aviso"><b>Se perdió la conexión con el Kindle.</b> En KAP, abre de nuevo ☰ → '
-        .. 'Canciones por Wi-Fi, recarga esta página y escribe el código nuevo.</div>'
-        .. '<div class="acciones"><button id="dups" disabled>Seleccionar duplicados</button>'
-        .. '<button id="borrar" class="peligro" disabled>Eliminar seleccionadas</button>'
-        .. '<span class="resumen" id="resumen"></span></div><div id="tabla"></div>' .. SCRIPT)
+        .. '<div id="aviso"><b>' .. html(tr("Lost the connection to the Kindle.")) .. '</b> ' .. html(tr("In KAP, open More → Songs over Wi-Fi again, reload this page and type the new code.")) .. '</div>'
+        .. '<div class="acciones"><button id="dups" disabled>' .. html(tr("Select duplicates")) .. '</button>'
+        .. '<button id="borrar" class="peligro" disabled>' .. html(tr("Delete selected")) .. '</button>'
+        .. '<span class="resumen" id="resumen"></span></div><div id="tabla"></div>' .. SCRIPT:gsub("%%%%L%%%%", textosScript, 1))
 end
 
 ---------------------------------------------------------------- encendido

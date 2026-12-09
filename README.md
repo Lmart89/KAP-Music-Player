@@ -5,13 +5,14 @@
 with the screen off, and you control it from the Kindle's own **dropdown menu**, from the KAP app,
 or with the buttons on your headphones or speaker.
 
-*Español: [README.es.md](README.es.md).* The app's interface is in Spanish.
+*Español: [README.es.md](README.es.md).* The app is in English and Spanish (it follows the
+Kindle's language, or choose it in *More → Language*).
 
 <p align="center">
   <img src="capturas/menu.png" width="24%" alt="KAP in the Kindle dropdown menu">
-  <img src="capturas/canciones.png" width="24%" alt="Song list">
   <img src="capturas/reproductor.png" width="24%" alt="Player">
   <img src="capturas/radio.png" width="24%" alt="Internet radio">
+  <img src="capturas/emisoras.png" width="24%" alt="Choosing radio stations">
 </p>
 
 ## Features
@@ -22,13 +23,21 @@ or with the buttons on your headphones or speaker.
   wait before sleeping while music plays. When paused, the Kindle sleeps as usual.
 - **Starts with the Kindle**, paused on the last song. Nothing plays until you ask.
 - **Headphone and speaker buttons:** play, pause, next, previous.
-- **The KAP app:** music library, player, shuffle and repeat, sleep timer, internet radio, adding
-  songs over Wi-Fi from a phone or computer, and Bluetooth device switching.
+- **The KAP app:** tabs for *Playing*, *Songs*, *Radio* and *More*: music library, player,
+  shuffle and repeat, sleep timer, adding songs over Wi-Fi from a phone or computer, and Bluetooth
+  device switching.
+- **Internet radio:** pick stations from a list of suggestions (tested on the Kindle) or add your
+  own AAC / HE-AAC stream in *Radio → Edit*. Your list is kept when you update KAP.
 - **Bluetooth only:** the Kindle has no speaker. With no device connected, KAP doesn't play and
-  shows *«Conecta auriculares Bluetooth para reproducir música.»* (connect Bluetooth headphones).
+  shows *"Connect Bluetooth headphones to play music."*
   If the connection drops while playing, it pauses right away.
 - **USB mode:** when you plug in the cable, KAP pauses and releases the files; when you unplug,
   it rescans the music folder.
+
+> **Battery:** playing music keeps the Kindle awake, also with the screen off, and Bluetooth
+> audio uses power continuously. The battery drains much faster than when reading: a clear drop
+> after an hour of listening is normal, not a fault. To save battery, pause when you're done
+> (when paused the Kindle sleeps as usual) or set the **sleep timer** in *More*.
 
 ## How it works
 
@@ -68,8 +77,8 @@ or with the buttons on your headphones or speaker.
      **`documents`** folder;
    - your MP3 files into the **`music`** folder (create it if it isn't there).
 3. **Eject** the drive and unplug the cable.
-4. In the Kindle library, tap **KAP Installer**. It shows *«Instalando KAP...»* and then
-   *«KAP instalado.»*, and goes back to the home screen.
+4. In the Kindle library, tap **KAP Installer**. It shows *"Installing KAP..."* and then
+   *"KAP installed."*, and goes back to the home screen.
 5. Pull down the **dropdown menu**: KAP is there. Connect your headphones and tap ⏯.
 
 That's it. KAP now starts every time the Kindle starts.
@@ -88,15 +97,15 @@ That's it. KAP now starts every time the Kindle starts.
 
 The full report is saved to `kap/instalar.log`.
 
-- **Check without changing anything:** `sh /mnt/us/kap/instalar.sh --revisar`
+- **Check without changing anything:** `sh /mnt/us/kap/instalar.sh --check`
 - **Update:** copy the new `kap` folder over the old one and tap *KAP Installer* again. Your
-  settings and last song are kept.
-- **Uninstall:** `sh /mnt/us/kap/instalar.sh --quitar` stops KAP and removes the boot task.
+  settings, last song, language and radio stations are kept.
+- **Uninstall:** `sh /mnt/us/kap/instalar.sh --remove` stops KAP and removes the boot task.
   Then delete the `kap` folder and the two launchers by USB. Your music is not touched.
 
 ## More
 
-- **[INSTALAR.md](INSTALAR.md)** (Spanish): the detailed guide with logs, troubleshooting,
+- **[INSTALL.md](INSTALL.md)** ([INSTALAR.md](INSTALAR.md) in Spanish): the detailed guide with logs, troubleshooting,
   building from source (Zig, Python + Pillow, LuaJIT for the tests) and packaging
   (`python -X utf8 empaquetar.py`).
 - Folders: `kap/` (what goes to the Kindle), `documents/` (library launchers), `nativo/kapd` and
@@ -111,6 +120,7 @@ KAP is free software under the **GNU AGPL v3** ([LICENSE](LICENSE)). It includes
 - **FAAD2 2.11.4** (AAC decoder for the radio, inside `kap-aacdec`): GPL v2 or later. Its full
   source code is in `aacdec/faad2/` (`aacdec/faad2/COPYING`). Code from FAAD2 is copyright (c)
   Nero AG, www.nero.com.
+- **Inter** (the app's font, `kap/app/fonts/`): SIL Open Font License 1.1.
 - **Noto Sans** glyphs (dropdown menu text): SIL Open Font License 1.1.
 
 KOReader (AGPL v3) is used as already installed on the Kindle; it is not included or modified.

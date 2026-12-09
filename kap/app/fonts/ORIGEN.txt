@@ -1,0 +1,2 @@
+Inter 4.1 (https://github.com/rsms/inter, releases/v4.1/Inter-4.1.zip, extras/ttf).
+SIL Open Font License 1.1: LICENSE-Inter.txt.

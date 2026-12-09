@@ -46,6 +46,8 @@ local datetime = require("datetime")
 local T = require("ffi/util").template
 local Mp3 = require("kap_mp3")
 local Music = require("kap_musica")
+local Idioma = require("kap_idioma")
+local tr = Idioma.tr
 local Screen = Device.screen
 local ffi_ok, ffi = pcall(require, "ffi")
 
@@ -61,7 +63,7 @@ local I = {
     prev = "\u{F048}", next = "\u{F051}", volume = "\u{F028}", clock = "\u{F017}",
     shuffle = "\u{F074}", ["repeat"] = "\u{F01E}", list = "\u{F03A}", go = "\u{F04E}",
     folder = "\u{F07B}", wifi = "\u{F1EB}", exit = "\u{F08B}", bluetooth = "\u{F293}",
-    info = "\u{F05A}", upload = "\u{F093}", network = "\u{F0E8}",
+    info = "\u{F05A}", upload = "\u{F093}", network = "\u{F0E8}", language = "\u{F0AC}",
 }
 
 -- Densidad: las medidas vienen del diseño del K3 (600 px, 167 ppp) y KOReader las agranda ~1,8×
@@ -71,10 +73,64 @@ local DENS = (Screen:getDPI() or 167) >= 250 and 0.8 or 1
 
 local function px(n) return Screen:scaleBySize(n * DENS) end
 
+---------------------------------------------------------------- estilo «tarjetas suaves»
+-- Las medidas del diseño están en puntos del boceto: la pantalla del PW4 (1072 px de ancho)
+-- dibujada a 536. u(x) los pasa a píxeles de esta pantalla.
+local function u(x) return math.floor(x * Screen:getWidth() / 536 + 0.5) end
+
+local GRAY_LINE = Blitbuffer.COLOR_GRAY_E -- separadores y fondo de las tarjetas
+local GRAY_SOFT = Blitbuffer.COLOR_GRAY_D -- carril del progreso
+local GRAY_EDGE = Blitbuffer.COLOR_GRAY_B -- borde de los chips
+local GRAY_TEXT = Blitbuffer.COLOR_GRAY_4 -- texto secundario
+
+-- La fuente Inter (app/fonts). Font:getFace solo busca en la carpeta de fuentes de KOReader:
+-- se le da la ruta relativa a esa carpeta. Sin Inter, la de KOReader (con negrita sintética).
+local APP_DIR = (debug.getinfo(1, "S").source or ""):match("^@(.*)[/\\]") or "."
+local INTER = { regular = "Inter-Regular.ttf", semi = "Inter-SemiBold.ttf", bold = "Inter-Bold.ttf" }
+local inter_rutas = {}
+
+local function rutaInter(peso)
+    local r = inter_rutas[peso]
+    if r ~= nil then return r or nil end
+    inter_rutas[peso] = false
+    local ok, ruta = pcall(function()
+        local util = require("ffi/util")
+        local base = util.realpath(require("fontlist").fontdir)
+        local dest = util.realpath(APP_DIR .. "/fonts/" .. INTER[peso])
+        if not (base and dest) then return nil end
+        local subir = select(2, base:gsub("/[^/]+", ""))
+        return string.rep("../", subir) .. (dest:gsub("^/", ""))
+    end)
+    if ok and ruta then inter_rutas[peso] = ruta end
+    return inter_rutas[peso] or nil
+end
+
+--- La cara de letra de un peso (regular, semi, bold) a un tamaño en píxeles de la pantalla.
+-- Devuelve también si es Inter (si no, la negrita la pone TextWidget).
+local function cara(peso, pixeles)
+    local tam = pixeles / (Screen:scaleBySize(1000) / 1000)
+    local ruta = rutaInter(peso)
+    local f = ruta and Font:getFace(ruta, tam)
+    if f then return f, true end
+    return Font:getFace("cfont", tam), false
+end
+
+local function textoCon(t, peso, pixeles, o)
+    local f, inter = cara(peso, pixeles)
+    return TextWidget:new{ text = t, face = f, bold = (not inter) and peso ~= "regular",
+        fgcolor = o.color or BLACK, max_width = o.max }
+end
+
+--- Texto con las medidas del boceto: tx("Canciones", 30, { bold = true }).
+local function tx(t, tam, o)
+    o = o or {}
+    return textoCon(t, o.bold and "bold" or (o.semi and "semi") or "regular", u(tam), o)
+end
+
+--- Texto con las medidas de antes (las pantallas de Wi-Fi, Acerca de y el volumen).
 local function text(t, size, o)
     o = o or {}
-    return TextWidget:new{ text = t, face = Font:getFace("cfont", math.floor(size * DENS + 0.5)), bold = o.bold,
-        fgcolor = o.color or BLACK, max_width = o.max }
+    return textoCon(t, o.bold and "semi" or "regular", Screen:scaleBySize(math.floor(size * DENS + 0.5)), o)
 end
 
 --- ¿El gesto cae dentro del widget ya pintado?
@@ -191,12 +247,12 @@ local function choose(title, choices)
             end } }
         end
     end
-    rows[#rows + 1] = { { text = "Cancelar", callback = function() UIManager:close(dialog) end } }
+    rows[#rows + 1] = { { text = tr("Cancel"), callback = function() UIManager:close(dialog) end } }
     dialog = ButtonDialog:new{ title = title, title_align = "center", buttons = rows }
     UIManager:show(dialog)
 end
 
-local REPEAT_TEXT = { all = "todas", one = "una", off = "no" }
+local REPEAT_TEXT = { all = "all", one = "one", off = "off" } -- (se traducen al usarlas)
 
 local M = {}
 
@@ -204,8 +260,17 @@ local M = {}
 
 local Screen_ = InputContainer:extend{
     covers_fullscreen = true,
-    title = "Música",
-    icono_barra = "appbar.menu", -- ☰ en el reproductor; flecha atrás en la lista
+    title = nil,        -- junto a la flecha de volver (Wi-Fi, Acerca de); las pestañas llevan el suyo
+    icono_barra = nil,  -- "chevron.left" en las pantallas que se abren encima y se cierran
+    tab = nil,          -- "playing", "songs" o "radio": la pantalla es una pestaña (barra de abajo)
+}
+
+-- La barra de pestañas de abajo. «Más» abre el panel de opciones.
+local TABS = {
+    { id = "playing", texto = "Playing", icono = "tab_playing" },
+    { id = "songs", texto = "Songs", icono = "tab_songs" },
+    { id = "radio", texto = "Radio", icono = "tab_radio" },
+    { id = "more", texto = "More", icono = "tab_more" },
 }
 
 function Screen_:init()
@@ -236,76 +301,91 @@ end
 --- La insignia (♪ ▶ o ♪ ‖ en una píldora negra), la hora, el Wi-Fi y la batería.
 function Screen_:statusGroup()
     local e = deviceStatus()
-    local face = Font:getFace("smallinfofont")
-    local gap = HorizontalSpan:new{ width = 2 * Size.padding.default }
+    local function s(t, color) return tx(t, 13, { semi = true, color = color }) end
+    local gap = HorizontalSpan:new{ width = u(12) }
     local group = HorizontalGroup:new{ align = "center" }
     local badge = Music.badge()
     if badge then
         group[#group + 1] = FrameContainer:new{
-            background = BLACK, bordersize = 0, radius = px(10),
-            padding = 0, padding_left = Size.padding.default, padding_right = Size.padding.default,
-            TextWidget:new{ text = badge, face = face, bold = true, fgcolor = WHITE },
+            background = BLACK, bordersize = 0, radius = u(9),
+            padding = 0, padding_left = u(8), padding_right = u(8), padding_top = u(1), padding_bottom = u(1),
+            s(badge, WHITE),
         }
         group[#group + 1] = gap
     end
-    group[#group + 1] = TextWidget:new{ text = e.time, face = face, bold = true }
+    group[#group + 1] = s(e.time)
     group[#group + 1] = gap
-    group[#group + 1] = TextWidget:new{ text = I.wifi, face = face, bold = true,
-        fgcolor = e.wifi and BLACK or Blitbuffer.COLOR_GRAY }
+    group[#group + 1] = s(I.wifi, e.wifi and BLACK or Blitbuffer.COLOR_GRAY)
     if e.battery then
         group[#group + 1] = gap
-        group[#group + 1] = TextWidget:new{ text = e.battery, face = face, bold = true }
+        group[#group + 1] = s(e.battery)
     end
     self.status_text = (badge or "") .. "|" .. e.time .. "|" .. tostring(e.wifi) .. "|" .. (e.battery or "")
     return group
 end
 
---- Barra de arriba: ☰ (o la flecha), el título en una caja y la hora, Wi-Fi y batería.
+--- Barra de arriba, sin caja ni línea: a la derecha la hora, el Wi-Fi y la batería; a la
+-- izquierda, en las pantallas que se cierran, la flecha y su título.
 function Screen_:topBar(screen_w)
-    local pad = Size.padding.large
-    local size = px(36)
-    self.menu_frame = frame(IconWidget:new{ icon = self.icono_barra, width = size, height = size })
+    local height = u(44)
     local group = self:statusGroup()
     local reserve = 0
     if self.status_text:sub(1, 1) == "|" then
-        local w = FrameContainer:new{ bordersize = 0, padding = 0,
-            padding_left = Size.padding.default, padding_right = Size.padding.default,
-            TextWidget:new{ text = "\u{F001} \u{F04B}", face = Font:getFace("smallinfofont"), bold = true } }
-        reserve = w:getSize().w + 2 * Size.padding.default
+        -- sitio para la insignia ♪ ▶, que aparece al sonar algo
+        reserve = tx("\u{F001} \u{F04B}", 13, { semi = true }):getSize().w + u(16) + u(12)
     end
+    -- holgura: el símbolo de la batería cambia de ancho (cargando, otro nivel) y se repinta solo
+    -- esta zona; sin ella el grupo nuevo se salía por la izquierda, encima del Wi-Fi
+    reserve = reserve + u(30)
     self.status_widget = RightContainer:new{
-        dimen = Geom:new{ w = group:getSize().w + reserve + px(24), h = group:getSize().h },
+        dimen = Geom:new{ w = group:getSize().w + reserve, h = group:getSize().h },
         group,
     }
-    local free = screen_w - 4 * pad - size - self.status_widget:getSize().w
-    local inner = free - 2 * Size.padding.default - 2 * Size.border.button
-    local title = TextWidget:new{ text = self.title or "", face = Font:getFace("cfont", 20), bold = true,
-        max_width = inner }
-    self.title_frame = FrameContainer:new{
-        bordersize = Size.border.button, radius = Size.radius.button,
-        padding = Size.padding.default, padding_top = Size.padding.small, padding_bottom = Size.padding.small,
-        CenterContainer:new{ dimen = Geom:new{ w = inner, h = title:getSize().h }, title },
-    }
-    local height = math.max(self.title_frame:getSize().h, size) + 2 * Size.padding.default
     local d = self.status_widget.dimen
-    self.status_area = Geom:new{ x = screen_w - pad - d.w, y = math.floor((height - d.h) / 2),
-        w = d.w, h = d.h }
-    -- zona de toque generosa para ☰: toda la esquina izquierda de la barra
-    self.menu_area = Geom:new{ x = 0, y = 0, w = 2 * pad + size + pad, h = height }
-    return VerticalGroup:new{
-        align = "left",
-        HorizontalGroup:new{
-            align = "center",
-            HorizontalSpan:new{ width = pad },
-            self.menu_frame,
-            HorizontalSpan:new{ width = pad },
-            CenterContainer:new{ dimen = Geom:new{ w = free, h = height }, self.title_frame },
-            HorizontalSpan:new{ width = pad },
-            self.status_widget,
-            HorizontalSpan:new{ width = pad },
-        },
-        LineWidget:new{ dimen = Geom:new{ w = screen_w, h = Size.line.thick * 2 } },
+    self.status_area = Geom:new{ x = screen_w - u(24) - d.w, y = math.floor((height - d.h) / 2), w = d.w, h = d.h }
+    local left = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = u(16) } }
+    self.menu_frame, self.menu_area = nil, nil
+    if self.icono_barra then
+        local size = u(26)
+        self.menu_frame = frame(IconWidget:new{ icon = self.icono_barra, width = size, height = size })
+        left[#left + 1] = self.menu_frame
+        left[#left + 1] = HorizontalSpan:new{ width = u(8) }
+        left[#left + 1] = tx(tr(self.title or ""), 17, { semi = true, max = screen_w - d.w - u(120) })
+        -- zona de toque generosa: toda la esquina izquierda de la barra
+        self.menu_area = Geom:new{ x = 0, y = 0, w = u(160), h = height }
+    end
+    local dimen = Geom:new{ w = screen_w, h = height }
+    return OverlapGroup:new{
+        dimen = dimen,
+        LeftContainer:new{ dimen = dimen, left },
+        RightContainer:new{ dimen = dimen, HorizontalGroup:new{ align = "center",
+            self.status_widget, HorizontalSpan:new{ width = u(24) } } },
     }
+end
+
+--- La barra de pestañas: icono y nombre; la de esta pantalla en negrita y con el icono lleno.
+function Screen_:tabBar(screen_w)
+    local cell_w = math.floor(screen_w / #TABS)
+    local height = u(72)
+    local row = HorizontalGroup:new{ align = "center" }
+    self.tab_frames = {}
+    for n, t in ipairs(TABS) do
+        local on = t.id == self.tab
+        local side = u(24)
+        local ic = icon(t.icono .. (on and "_on" or ""), side, side, WHITE, function()
+            return CenterContainer:new{ dimen = Geom:new{ w = side, h = side }, tx("•", 18, { bold = on }) }
+        end)
+        local cell = CenterContainer:new{
+            dimen = Geom:new{ w = n == #TABS and screen_w - cell_w * (#TABS - 1) or cell_w, h = height },
+            VerticalGroup:new{ align = "center", ic, VerticalSpan:new{ width = u(4) },
+                tx(tr(t.texto), 12, { bold = on, color = on and BLACK or GRAY_TEXT }) },
+        }
+        self.tab_frames[n] = frame(cell)
+        row[#row + 1] = self.tab_frames[n]
+    end
+    return VerticalGroup:new{ align = "left",
+        LineWidget:new{ background = GRAY_SOFT, dimen = Geom:new{ w = screen_w, h = math.max(1, u(1)) } },
+        row }
 end
 
 --- Rehace hora, Wi-Fi y batería si cambiaron; refresca solo esa esquina.
@@ -339,19 +419,32 @@ end
 function Screen_:onNetworkConnected() self:updateStatus() end
 function Screen_:onNetworkDisconnected() self:updateStatus() end
 
+--- La pantalla: la barra de arriba y el contenido; abajo el pie (si hay) y, en las pestañas, la
+-- barra de pestañas.
 function Screen_:assemble(content, footer)
     local w, h = Screen:getWidth(), Screen:getHeight()
     local bar = self:topBar(w)
     self.bar_height = bar:getSize().h
-    self.footer_frame = frame(footer)
+    local bottom = VerticalGroup:new{ align = "center" }
+    if footer then
+        self.footer_frame = frame(footer)
+        bottom[#bottom + 1] = self.footer_frame
+    end
+    self.tab_frames = nil
+    if self.tab then bottom[#bottom + 1] = self:tabBar(w) end
     self[1] = FrameContainer:new{
         width = w, height = h, background = WHITE, bordersize = 0, padding = 0, margin = 0,
         OverlapGroup:new{
             dimen = Geom:new{ w = w, h = h },
             VerticalGroup:new{ align = "center", bar, content },
-            BottomContainer:new{ dimen = Geom:new{ w = w, h = h }, self.footer_frame },
+            BottomContainer:new{ dimen = Geom:new{ w = w, h = h }, bottom },
         },
     }
+end
+
+--- Alto de lo que va abajo (pie y pestañas), para calcular cuánto cabe arriba.
+function Screen_:bottomHeight(footer)
+    return (footer and footer:getSize().h or 0) + (self.tab and (u(72) + math.max(1, u(1))) or 0)
 end
 
 function Screen_:redraw()
@@ -431,12 +524,26 @@ function Screen_:paintTo(bb, x, y)
 end
 
 function Screen_:onTap(_, ges)
-    local top = UIManager:getNthTopWidget()
     if self.menu_area and ges.pos:intersectWith(self.menu_area) then
         self:onMenu()
         return true
     end
+    for n, fr in ipairs(self.tab_frames or {}) do
+        if dentro(fr, ges) then
+            M.irA(TABS[n].id, self)
+            return true
+        end
+    end
     return self:tocar(ges) or true
+end
+
+--- Cambia de pestaña: cierra esta pantalla y abre la otra («Más» abre el panel de opciones).
+function M.irA(id, desde)
+    if id == "more" then return M.menu(desde) end
+    if desde and desde.tab == id then return end
+    local cls = (id == "songs" and M.Songs) or (id == "radio" and M.Radio) or M.Player
+    if desde then UIManager:close(desde) end
+    UIManager:show(cls:new{})
 end
 
 --- Zona de la orilla izquierda: deslizar desde ahí hacia la derecha abre el menú (como tocar ☰).
@@ -452,6 +559,12 @@ end
 
 function Screen_:tocar() end
 function Screen_:deslizar() end
+
+--- La flecha de arriba (o deslizar desde la orilla): en una pestaña abre «Más»; si no, cierra.
+function Screen_:onMenu()
+    if self.tab then M.menu(self) else UIManager:close(self) end
+    return true
+end
 
 function Screen_:onClose()
     UIManager:close(self)
@@ -482,18 +595,31 @@ end
 
 local Player = Screen_:extend{
     name = "kap_reproductor",
-    title = "KAP",
+    tab = "playing",
 }
 
-local BUTTONS = { "prev", "minus", "play", "plus", "next" }
+local BUTTONS = { "minus", "prev", "play", "next", "plus" }
 local SALTO = 15 -- segundos de −15 / +15
+
+--- Un chip: texto en una píldora con borde gris, o negra si está activo. o.w: ancho fijo del texto.
+local function chip(t, activo, o)
+    o = o or {}
+    local label = tx(t, 13, { semi = true, color = activo and WHITE or BLACK })
+    local border = activo and 0 or math.max(1, u(1.5))
+    local inner_w = o.w or label:getSize().w
+    return FrameContainer:new{
+        background = activo and BLACK or WHITE, bordersize = border, color = GRAY_EDGE,
+        radius = u(22), padding = 0, padding_left = u(16) - border, padding_right = u(16) - border,
+        CenterContainer:new{ dimen = Geom:new{ w = inner_w, h = u(44) - 2 * border }, label },
+    }
+end
 
 function Player:build()
     local w = Screen:getWidth()
     self.header_frame = frame(self:header())
 
     self.progress_frame = FrameContainer:new{
-        bordersize = 0, padding = 0, width = w, height = px(64),
+        bordersize = 0, padding = 0, width = w, height = u(40),
         self:progressGroup(),
     }
 
@@ -503,15 +629,16 @@ function Player:build()
         row,
     }
 
-    -- píldoras de estado; la del volumen tiene ancho fijo y su marco (cambia al tocarla)
-    self.volume_frame = frame(self:volumePill())
-    self.repeat_frame = frame(pill(T("Repetir: %1", REPEAT_TEXT[Music.repeatMode()])))
-    self.shuffle_frame = frame(pill(T("Aleatorio: %1", Music.shuffle() and "sí" or "no")))
+    -- los chips; el del volumen tiene ancho fijo (cambia al tocarlo)
+    self.volume_frame = frame(self:volumeChip())
+    local modo = Music.repeatMode()
+    self.repeat_frame = frame(chip(T(tr("Repeat: %1"), tr(REPEAT_TEXT[modo])), modo ~= "off"))
+    self.shuffle_frame = frame(chip(T(tr("Shuffle: %1"), Music.shuffle() and tr("on") or tr("off")), Music.shuffle()))
     local chips = { self.volume_frame, self.repeat_frame, self.shuffle_frame }
     local left = Music.sleepLeft()
     self.sleep_frame = nil
     if left then
-        self.sleep_frame = frame(pill(T("Se detiene en %1 min", left), { bg = WHITE, border = px(2) }))
+        self.sleep_frame = frame(chip(T(tr("Stops in %1 min"), left), false))
         chips[#chips + 1] = self.sleep_frame
     end
     local chip_rows = VerticalGroup:new{ align = "center" }
@@ -519,136 +646,85 @@ function Player:build()
     local row_w = 0
     for _k, ch in ipairs(chips) do
         local cw = ch:getSize().w
-        if row_w > 0 and row_w + px(12) + cw > w - 2 * px(24) then
+        if row_w > 0 and row_w + u(10) + cw > w - 2 * u(24) then
             chip_rows[#chip_rows + 1] = chip_row
-            chip_rows[#chip_rows + 1] = VerticalSpan:new{ width = px(10) }
+            chip_rows[#chip_rows + 1] = VerticalSpan:new{ width = u(10) }
             chip_row, row_w = HorizontalGroup:new{ align = "center" }, 0
         end
-        if row_w > 0 then chip_row[#chip_row + 1] = HorizontalSpan:new{ width = px(12) } end
+        if row_w > 0 then chip_row[#chip_row + 1] = HorizontalSpan:new{ width = u(10) } end
         chip_row[#chip_row + 1] = ch
-        row_w = row_w + (row_w > 0 and px(12) or 0) + cw
+        row_w = row_w + (row_w > 0 and u(10) or 0) + cw
     end
     chip_rows[#chip_rows + 1] = chip_row
 
-    local footer = FrameContainer:new{ bordersize = 0, padding = px(12),
-        centered(text(self:textoPie(), 14, { color = DIM }), w - px(24)) }
-
-    -- cuántas filas caben en «A continuación» (3 como mínimo)
-    local h = Screen:getHeight()
-    local bar_h = self:topBar(w):getSize().h
-    local used = bar_h + px(28) + self.header_frame:getSize().h + px(26) + px(64) + px(18)
-        + row:getSize().h + px(26) + chip_rows:getSize().h + px(26) + footer:getSize().h + px(16)
-    local row_h = text("Ag", 19):getSize().h + px(20)
-    local overhead = 2 * px(16) + text("A", 15):getSize().h + px(6)
-    self.n_next = math.max(3, math.min(8, math.floor((h - used - overhead) / row_h)))
-    self.card_frame = frame(self:card())
+    -- sin Bluetooth, una línea encima de las pestañas lo recuerda
+    local pie = self:textoPie()
+    local footer = pie and FrameContainer:new{ bordersize = 0, padding = u(10),
+        centered(tx(pie, 13, { color = GRAY_TEXT, max = w - u(40) }), w - u(20)) }
+    Music.saveDurations()
 
     local content = VerticalGroup:new{
         align = "center",
-        VerticalSpan:new{ width = px(28) },
+        VerticalSpan:new{ width = u(8) },
         self.header_frame,
-        VerticalSpan:new{ width = px(26) },
+        VerticalSpan:new{ width = u(22) },
         self.progress_frame,
-        VerticalSpan:new{ width = px(18) },
+        VerticalSpan:new{ width = u(14) },
         self.buttons_frame,
-        VerticalSpan:new{ width = px(26) },
+        VerticalSpan:new{ width = u(22) },
         centered(chip_rows, w),
-        VerticalSpan:new{ width = px(26) },
-        self.card_frame,
     }
     self:assemble(content, footer)
 end
 
---- Pie: el parlante o audífonos conectados (o que falta conectarlos).
+--- Pie: solo si no hay un parlante o audífonos conectados.
 function Player:textoPie()
     local nombre = M.dispositivoBluetooth and M.dispositivoBluetooth()
-    if nombre then return I.bluetooth .. "  " .. nombre .. "   ·   desliza para cambiar de canción" end
-    return I.bluetooth .. "  Sin Bluetooth: conecta un parlante en los ajustes del Kindle"
+    if nombre then return nil end
+    return I.bluetooth .. "  " .. tr("No Bluetooth: connect a speaker in the Kindle settings")
 end
 
---- Portada y título, a todo el ancho.
+--- La carátula grande, centrada, y debajo el título y qué es.
 function Player:header()
     local w = Screen:getWidth()
-    local margin = px(36)
     local c, index = Music.current()
     local list = Music.songs()
-    local side = px(170)
-    local cover = icon("cover", side, side, WHITE, function()
+    local st = not c and Music.station()
+    local side = u(232)
+    local cover = icon(st and "b_radio" or "cover", side, side, WHITE, function()
         return FrameContainer:new{
-            background = CARD, bordersize = 0, radius = px(30), padding = 0,
+            background = GRAY_LINE, bordersize = 0, radius = u(28), padding = 0,
             CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
-                text(I.music, 72, { color = Blitbuffer.COLOR_GRAY_3 }) },
+                tx(st and I.wifi or I.music, 96, { color = Blitbuffer.COLOR_GRAY_5 }) },
         }
     end)
-    local title_w = w - 2 * margin - side - px(26)
-    local st = not c and Music.station()
-    local info = st and VerticalGroup:new{
-        align = "left",
-        text("RADIO POR INTERNET", 15, { bold = true, color = DIM }),
-        VerticalSpan:new{ width = px(8) },
-        text(st.name, 28, { bold = true, max = title_w }),
-        VerticalSpan:new{ width = px(8) },
-        text("Toca aquí para ver las emisoras", 16, { color = DIM, max = title_w }),
-    } or VerticalGroup:new{
-        align = "left",
-        text(c and (Music.playing() and "SONANDO" or "EN PAUSA") or "NADA SONANDO", 15, { bold = true, color = DIM }),
-        VerticalSpan:new{ width = px(8) },
-        text(c and c.title or "Elige una canción", 28, { bold = true, max = title_w }),
-        VerticalSpan:new{ width = px(8) },
-        text(c and c.name or "Toca aquí o ☰ → Lista de canciones", 16, { color = DIM, max = title_w }),
-        VerticalSpan:new{ width = px(12) },
-        pill(c and T("Canción %1 de %2", index, #list) or T("%1 canciones", #list)),
-    }
-    local header = HorizontalGroup:new{
-        align = "center",
-        HorizontalSpan:new{ width = margin }, cover, HorizontalSpan:new{ width = px(26) }, info,
-    }
-    return LeftContainer:new{ dimen = Geom:new{ w = w, h = header:getSize().h }, header }
-end
-
---- Una fila de «A continuación» (n = 1…3).
-function Player:nextRow(n, pressed)
-    local p = self.up_next[n]
-    local inner = Screen:getWidth() - 2 * px(24) - 2 * px(18)
-    local dur = Music.duration(p.song)
-    return FrameContainer:new{
-        background = pressed and FOCUS or nil, bordersize = 0, radius = px(12),
-        padding = 0, padding_left = px(8), padding_right = px(8), padding_top = px(10), padding_bottom = px(10),
-        ends(text(p.song.title, 19, { bold = pressed, max = inner - px(90) }),
-            text(dur > 0 and Mp3.time(dur) or "", 17, { color = DIM }), inner - px(16)),
-    }
-end
-
---- La tarjeta «A continuación»: las 3 siguientes.
-function Player:card()
-    local w = Screen:getWidth()
-    local c = Music.current()
-    self.up_next = Music.upNext(self.n_next or 3)
-    self.next_frames = {}
-    local card = VerticalGroup:new{ align = "left",
-        text("A CONTINUACIÓN", 15, { bold = true, color = DIM }), VerticalSpan:new{ width = px(6) } }
-    if #self.up_next == 0 then
-        card[#card + 1] = text(c and "Es la última de la lista" or "—", 18, { color = DIM })
+    local max = w - 2 * u(32)
+    local title, sub
+    if st then
+        title, sub = st.name, tr("Internet radio · tap here to see the stations")
+    elseif c then
+        title = c.title
+        sub = T(tr("%1 · song %2 of %3"), Music.playing() and tr("Playing") or tr("Paused"), index, #list)
+    else
+        title, sub = tr("Choose a song"), T(tr("%1 songs · tap here or the Songs tab"), #list)
     end
-    for n in ipairs(self.up_next) do
-        self.next_frames[n] = frame(self:nextRow(n))
-        card[#card + 1] = self.next_frames[n]
-    end
-    Music.saveDurations()
-    return FrameContainer:new{
-        background = CARD, bordersize = 0, radius = px(24), padding = px(16),
-        padding_left = px(20), padding_right = px(20), width = w - 2 * px(24),
-        card,
-    }
+    return CenterContainer:new{ dimen = Geom:new{ w = w, h = side + u(18) + u(30) + u(6) + u(20) },
+        VerticalGroup:new{ align = "center",
+            cover,
+            VerticalSpan:new{ width = u(18) },
+            tx(title, 24, { bold = true, max = max }),
+            VerticalSpan:new{ width = u(6) },
+            tx(sub, 15, { color = GRAY_TEXT, max = max }),
+        } }
 end
 
---- Los cinco botones, centrados; cada uno en su marco.
+--- Los cinco botones, repartidos a lo ancho; cada uno en su marco.
 function Player:buttonRow()
     local e = Music.status()
     local row = HorizontalGroup:new{ align = "center" }
     self.button_frames = {}
     for n, id in ipairs(BUTTONS) do
-        if n > 1 then row[#row + 1] = HorizontalSpan:new{ width = px(18) } end
+        if n > 1 then row[#row + 1] = HorizontalSpan:new{ width = u(30) } end
         self.button_frames[n] = frame(self:button(id, false, e))
         row[#row + 1] = self.button_frames[n]
     end
@@ -667,26 +743,24 @@ function Player:repaintButtons(which, pressed)
     return true
 end
 
---- Otra canción: título, progreso, botones y «A continuación», sin la barra ni las píldoras.
+--- Otra canción: carátula y título, progreso y botones, sin la barra ni los chips.
 function Player:changeTrack()
-    if #Music.upNext(self.n_next or 3) ~= #(self.up_next or {}) then return self:redraw() end
     local ok = self:repaintPart(self.header_frame, self:header())
     ok = self:repaintPart(self.progress_frame, self:progressGroup()) and ok
     ok = self:repaintButtons({ 1, 2, 3, 4, 5 }) and ok
-    ok = self:repaintPart(self.card_frame, self:card()) and ok
     if not ok then self:redraw() end
 end
 
---- La píldora del volumen, siempre tan ancha como «Volumen 100 %».
-function Player:volumePill()
-    local p = pill(I.volume .. "  " .. T("Volumen %1 %", Music.volume()))
-    local width = pill(I.volume .. "  " .. T("Volumen %1 %", 100)):getSize().w
-    return CenterContainer:new{ dimen = Geom:new{ w = width, h = p:getSize().h }, p }
+--- El chip del volumen, siempre tan ancho como «Volumen 100 %».
+function Player:volumeChip()
+    local w = tx(T(tr("Volume %1 %"), 100), 13, { semi = true }):getSize().w
+    return chip(T(tr("Volume %1 %"), Music.volume()), false, { w = w })
 end
 
+--- La barra de progreso (fina, redondeada) y debajo el tiempo, «EN VIVO» o la duración.
 function Player:progressGroup()
     local w = Screen:getWidth()
-    local width = w - 2 * px(36)
+    local width = w - 2 * u(32)
     self.bar_width = width
     local e = Music.status()
     local c = Music.current()
@@ -694,58 +768,50 @@ function Player:progressGroup()
     local pos = math.min(e.pos or 0, dur > 0 and dur or math.huge)
     self.shown_sec = math.floor(pos)
     local bar = ProgressWidget:new{
-        width = width, height = px(14), percentage = dur > 0 and pos / dur or 0,
-        radius = px(7), bordersize = 0, margin_h = 0, margin_v = 0,
-        bgcolor = PILL, fillcolor = BLACK,
+        width = width, height = u(8), percentage = dur > 0 and pos / dur or 0,
+        radius = u(4), bordersize = 0, margin_h = 0, margin_v = 0,
+        bgcolor = GRAY_SOFT, fillcolor = BLACK,
     }
-    local times = ends(text(Mp3.time(pos), 19, { bold = true }),
-        text(dur > 0 and Mp3.time(dur) or "--:--", 19, { color = DIM }), width)
-    return CenterContainer:new{ dimen = Geom:new{ w = w, h = px(64) },
-        VerticalGroup:new{ align = "center", bar, VerticalSpan:new{ width = px(10) }, times } }
+    local live = not c and Music.station() and Music.playing()
+    local times = ends(tx(Mp3.time(pos), 13, { semi = true }),
+        tx(live and tr("LIVE") or (dur > 0 and Mp3.time(dur) or "--:--"), 13, { color = GRAY_TEXT }), width)
+    return CenterContainer:new{ dimen = Geom:new{ w = w, h = u(40) },
+        VerticalGroup:new{ align = "center", bar, VerticalSpan:new{ width = u(10) }, times } }
 end
 
---- Un botón: círculo (anterior, siguiente), píldora (−15, +15) o el círculo negro de play.
--- pressed: el anillo gris un momento al tocarlo.
+--- Un botón: la píldora negra de play / pausa, ⏮ y ⏭ sin borde, y −15 / +15 en un círculo gris.
+-- pressed: un momento en gris al tocarlo.
 function Player:button(id, pressed, e)
     local suffix = pressed and "_focus" or ""
     if id == "play" then
-        local size = px(120)
-        local side = size + 2 * px(4) + 2 * px(5)
+        local bw, bh = u(112), u(72)
         local paused_icon = e.state == "playing"
-        return icon((paused_icon and "pause" or "play") .. suffix, side, side, WHITE, function()
-            local circle = FrameContainer:new{
-                background = BLACK, bordersize = 0, radius = size / 2, padding = 0,
-                CenterContainer:new{ dimen = Geom:new{ w = size, h = size },
-                    text(paused_icon and I.pause or I.play, 44, { color = WHITE }) },
-            }
+        return icon("b_" .. (paused_icon and "pause" or "play") .. suffix, bw, bh, WHITE, function()
             return FrameContainer:new{
-                bordersize = px(5), color = pressed and FOCUS or WHITE, background = WHITE,
-                radius = size / 2 + px(9), padding = px(4), circle,
+                background = pressed and Blitbuffer.COLOR_GRAY_5 or BLACK, bordersize = 0, radius = bh / 2,
+                padding = 0,
+                CenterContainer:new{ dimen = Geom:new{ w = bw, h = bh },
+                    tx(paused_icon and I.pause or I.play, 26, { color = WHITE }) },
             }
         end)
     end
-    local width, height, content
-    local is_pill = id == "minus" or id == "plus"
-    if is_pill then
-        width, height = px(92), px(62)
-        content = text(id == "minus" and ("−" .. SALTO) or ("+" .. SALTO), 22, { bold = true })
-    else
-        width, height = px(80), px(80)
-        content = text(id == "prev" and I.prev or I.next, 28)
+    if id == "prev" or id == "next" then
+        local side = u(60)
+        return icon("b_" .. id .. suffix, side, side, WHITE, function()
+            return FrameContainer:new{ background = pressed and GRAY_SOFT or WHITE, bordersize = 0,
+                radius = side / 2, padding = 0,
+                CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+                    tx(id == "prev" and I.prev or I.next, 22) } }
+        end)
     end
-    local drawn = function()
-        return FrameContainer:new{
-            background = pressed and FOCUS or WHITE, bordersize = px(2), color = BLACK,
-            radius = height / 2, padding = 0,
-            CenterContainer:new{ dimen = Geom:new{ w = width, h = height }, content },
-        }
-    end
-    local W, H = width + 2 * px(2), height + 2 * px(2)
-    if not is_pill then return icon(id .. suffix, W, H, WHITE, drawn) end
-    local bg = icon("pill" .. suffix, W, H, WHITE, function() return nil end)
-    if not bg then return drawn() end
-    local dimen = Geom:new{ w = W, h = H }
-    return OverlapGroup:new{ dimen = dimen, bg, CenterContainer:new{ dimen = dimen, content } }
+    local side = u(52)
+    local label = tx(id == "minus" and ("−" .. SALTO) or ("+" .. SALTO), 13, { semi = true })
+    local dimen = Geom:new{ w = side, h = side }
+    local bg = icon("b_round" .. suffix, side, side, WHITE, function()
+        return FrameContainer:new{ background = pressed and GRAY_EDGE or GRAY_LINE, bordersize = 0,
+            radius = side / 2, padding = 0, Widget:new{ dimen = dimen } }
+    end)
+    return OverlapGroup:new{ dimen = dimen, bg, CenterContainer:new{ dimen = dimen, label } }
 end
 
 function Player:onMusicChange(change)
@@ -757,7 +823,7 @@ function Player:onMusicChange(change)
         return
     end
     if change == "volume" then
-        self:repaintPart(self.volume_frame, self:volumePill())
+        self:repaintPart(self.volume_frame, self:volumeChip())
         return
     end
     if change == "state" then
@@ -772,7 +838,7 @@ function Player:onMusicChange(change)
     self:redraw()
 end
 
---- El botón se ve apretado un momento (anillo gris) y luego hace lo suyo.
+--- El botón se ve apretado un momento (gris) y luego hace lo suyo.
 function Player:apretar(n)
     self:repaintButtons({ n }, n)
     UIManager:scheduleIn(0.15, function()
@@ -816,22 +882,8 @@ function Player:tocar(ges)
     end
     if dentro(self.shuffle_frame, ges) then Music.shuffle(not Music.shuffle()) return true end
     if self.sleep_frame and dentro(self.sleep_frame, ges) then M.elegirTemporizador() return true end
-    for n, fr in ipairs(self.next_frames or {}) do
-        if dentro(fr, ges) then
-            local p = self.up_next and self.up_next[n]
-            if p then
-                self:repaintPart(fr, self:nextRow(n, true), CARD)
-                UIManager:scheduleIn(0.15, function() Music.play(p.index, 0) end)
-            end
-            return true
-        end
-    end
-    if dentro(self.header_frame, ges) or dentro(self.title_frame, ges) then
-        if Music.station() then
-            UIManager:show(M.Radio:new{ from_player = true })
-        else
-            UIManager:show(M.Songs:new{ from_player = true })
-        end
+    if dentro(self.header_frame, ges) then
+        M.irA(Music.station() and "radio" or "songs", self)
         return true
     end
 end
@@ -840,25 +892,18 @@ function Player:deslizar(paso)
     if paso > 0 then Music.next(true) else Music.prev() end
 end
 
-function Player:onMenu()
-    M.menu(self)
-    return true
-end
-
 ---------------------------------------------------------------- lista de canciones
 
 local Songs = Screen_:extend{
     name = "kap_canciones",
-    title = "Canciones",
-    icono_barra = "chevron.left",
+    tab = "songs",
     page = 1,
-    from_player = false,
 }
 
 local function totalText()
     local n = #Music.songs()
     local t, all = Music.total()
-    local s = n == 1 and "1 canción" or T("%1 canciones", n)
+    local s = n == 1 and tr("1 song") or T(tr("%1 songs"), n)
     if all and t > 0 then
         local h, m = math.floor(t / 3600), math.floor(t / 60) % 60
         s = s .. " · " .. (h > 0 and T("%1 h %2 min", h, m) or T("%1 min", m))
@@ -866,46 +911,134 @@ local function totalText()
     return s
 end
 
---- Una fila: número (o ♪ si suena), título y duración. La que suena va en negro.
-function Songs:row(i, c, pressed, width)
-    local playing = (select(2, Music.current())) == i and Music.active()
-    local color = playing and WHITE or BLACK
-    local dur = Music.duration(c)
-    local left = HorizontalGroup:new{ align = "center",
-        CenterContainer:new{ dimen = Geom:new{ w = px(34), h = px(26) },
-            text(playing and I.music or tostring(i), 16, { bold = playing, color = playing and WHITE or DIM }) },
-        HorizontalSpan:new{ width = px(14) },
-        text(c.title, 20, { bold = pressed or playing, color = color, max = width - px(150) }),
-    }
-    local right = text(dur > 0 and Mp3.time(dur) or "", 16, { color = playing and WHITE or DIM })
-    local bg = nil
-    if playing then bg = pressed and Blitbuffer.COLOR_GRAY_4 or BLACK
-    elseif pressed then bg = FOCUS end
-    return FrameContainer:new{
-        background = bg, bordersize = 0, radius = px(20), padding = 0,
-        padding_left = px(16), padding_right = px(16), padding_top = px(14), padding_bottom = px(14),
-        ends(left, right, width - px(32)),
-    }
-end
-
 local function folderLabel()
     local f = Music.folder()
     return (f:match("([^/]+)/*$") or f) .. "/"
 end
 
+--- Título grande de una pestaña, con una línea debajo; a la derecha, lo que se pase.
+local function tabHeader(titulo, sub, derecha)
+    local w = Screen:getWidth()
+    local inner = w - 2 * u(24)
+    local info = VerticalGroup:new{ align = "left",
+        tx(titulo, 30, { bold = true }),
+        VerticalSpan:new{ width = u(4) },
+        tx(sub, 13, { color = GRAY_TEXT, max = inner - (derecha and derecha:getSize().w + u(12) or 0) }) }
+    return FrameContainer:new{ bordersize = 0, padding = 0,
+        padding_left = u(24), padding_right = u(24), padding_top = u(8),
+        derecha and ends(info, derecha, inner) or LeftContainer:new{
+            dimen = Geom:new{ w = inner, h = info:getSize().h }, info } }
+end
+
+--- Una fila: número (o ♪ si suena), título y duración. La que suena, en una banda gris.
+function Songs:row(i, c, pressed, width)
+    local playing = (select(2, Music.current())) == i and Music.active()
+    local dur = Music.duration(c)
+    local inner = width - 2 * u(12)
+    local right = tx(dur > 0 and Mp3.time(dur) or "", 13, { color = GRAY_TEXT })
+    local left = HorizontalGroup:new{ align = "center",
+        CenterContainer:new{ dimen = Geom:new{ w = u(24), h = u(24) },
+            tx(playing and I.music or tostring(i), 13, { semi = playing, color = playing and BLACK or GRAY_TEXT }) },
+        HorizontalSpan:new{ width = u(14) },
+        tx(c.title, 16, { semi = playing or pressed, max = inner - u(38) - right:getSize().w - u(12) }),
+    }
+    local h = u(48)
+    local bg = (pressed and GRAY_SOFT) or (playing and GRAY_LINE) or nil
+    local body = FrameContainer:new{
+        background = bg, bordersize = 0, radius = u(14), padding = 0,
+        padding_left = u(12), padding_right = u(12),
+        CenterContainer:new{ dimen = Geom:new{ w = inner, h = h - 1 }, ends(left, right, inner) },
+    }
+    return VerticalGroup:new{ align = "center", body,
+        LineWidget:new{ background = bg and WHITE or GRAY_LINE, dimen = Geom:new{ w = width - 2 * u(12), h = 1 } } }
+end
+
+--- El reproductor pequeño de abajo: título y tiempo, ⏯ y ⏭. Tocar el título abre «Sonando».
+function Songs:miniTime()
+    local e = Music.status()
+    local c = Music.current()
+    self.mini_sec = math.floor(e.pos or 0)
+    local t
+    if not c and Music.station() then
+        t = Music.playing() and tr("LIVE") or tr("Radio · paused")
+    else
+        local dur = (e.dur and e.dur > 0) and e.dur or (c and Music.duration(c)) or 0
+        t = Mp3.time(e.pos or 0) .. (dur > 0 and (" / " .. Mp3.time(dur)) or "")
+    end
+    local label = tx(t, 12, { color = GRAY_TEXT })
+    return LeftContainer:new{ dimen = Geom:new{ w = self.mini_text_w, h = label:getSize().h }, label }
+end
+
+function Songs:miniButton(id, pressed)
+    local side = u(44)
+    if id == "play" then
+        local on = Music.playing()
+        return icon("b_mini_" .. (on and "pause" or "play") .. (pressed and "_focus" or ""), side, side, GRAY_LINE,
+            function()
+                return FrameContainer:new{ background = pressed and Blitbuffer.COLOR_GRAY_5 or BLACK, bordersize = 0,
+                    radius = side / 2, padding = 0, CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+                        tx(on and I.pause or I.play, 15, { color = WHITE }) } }
+            end)
+    end
+    return icon("b_mini_next" .. (pressed and "_focus" or ""), side, side, GRAY_LINE, function()
+        return FrameContainer:new{ background = pressed and GRAY_SOFT or GRAY_LINE, bordersize = 0,
+            radius = side / 2, padding = 0,
+            CenterContainer:new{ dimen = Geom:new{ w = side, h = side }, tx(I.next, 17) } }
+    end)
+end
+
+function Songs:mini()
+    local w = Screen:getWidth()
+    local c = Music.current()
+    local st = not c and Music.station()
+    if not (c or st) then return nil end
+    local card_w = w - 2 * u(16)
+    local inner = card_w - u(16) - u(8)
+    local buttons_w = 2 * u(44) + u(8)
+    self.mini_text_w = inner - buttons_w - u(12)
+    self.mini_time_frame = frame(self:miniTime())
+    self.mini_info_frame = frame(VerticalGroup:new{ align = "left",
+        tx(st and st.name or c.title, 14, { semi = true, max = self.mini_text_w }),
+        VerticalSpan:new{ width = u(2) },
+        self.mini_time_frame })
+    self.mini_play_frame = frame(self:miniButton("play"))
+    self.mini_next_frame = frame(self:miniButton("next"))
+    return FrameContainer:new{
+        background = GRAY_LINE, bordersize = 0, radius = u(18), padding = 0,
+        padding_left = u(16), padding_right = u(8),
+        CenterContainer:new{ dimen = Geom:new{ w = inner, h = u(56) },
+            ends(self.mini_info_frame, HorizontalGroup:new{ align = "center",
+                self.mini_play_frame, HorizontalSpan:new{ width = u(8) }, self.mini_next_frame }, inner) },
+    }
+end
+
 function Songs:build()
     local w, h = Screen:getWidth(), Screen:getHeight()
     local list = Music.songs()
-    local width = w - 2 * px(18)
+    local width = w - 2 * u(16)
     if not self.page_set then
         local _k, i = Music.current()
         self.first_focus = i
     end
 
-    local row_h = px(56)
-    if list[1] then row_h = self:row(1, list[1], false, width):getSize().h + px(4) end
-    local bar_h = self:topBar(w):getSize().h
-    local free = h - bar_h - px(96) - px(64) - px(16)
+    self.all_frame = frame(FrameContainer:new{
+        background = BLACK, bordersize = 0, radius = u(22), padding = 0,
+        padding_left = u(16), padding_right = u(16),
+        CenterContainer:new{ dimen = Geom:new{ w = tx(I.play .. "  " .. tr("All"), 13, { semi = true }):getSize().w, h = u(44) },
+            tx(I.play .. "  " .. tr("All"), 13, { semi = true, color = WHITE }) },
+    })
+    self.shuffle_btn_frame = frame(chip(tr("Shuffle"), false))
+    local header = tabHeader(tr("Songs"), folderLabel() .. " · " .. totalText(),
+        HorizontalGroup:new{ align = "center", self.all_frame, HorizontalSpan:new{ width = u(8) },
+            self.shuffle_btn_frame })
+
+    -- abajo: páginas y el reproductor pequeño
+    local mini = self:mini()
+    self.mini_frame = mini and frame(mini)
+    local pager_h = u(44)
+    local footer_h = pager_h + u(6) + (mini and (mini:getSize().h + u(10)) or 0) + u(10)
+    local row_h = u(48)
+    local free = h - self:topBar(w):getSize().h - header:getSize().h - u(14) - footer_h - self:bottomHeight(nil)
     self.per_page = math.max(1, math.floor(free / row_h))
     self.pages = math.max(1, math.ceil(#list / self.per_page))
     if not self.page_set and self.first_focus then
@@ -914,68 +1047,66 @@ function Songs:build()
     self.page_set = true
     self.page = math.max(1, math.min(self.page, self.pages))
 
-    self.all_frame = frame(FrameContainer:new{
-        background = BLACK, bordersize = 0, radius = px(22),
-        padding = 0, padding_left = px(18), padding_right = px(18), padding_top = px(10), padding_bottom = px(10),
-        text(I.play .. "  Todas", 17, { bold = true, color = WHITE }),
-    })
-    self.shuffle_btn_frame = frame(FrameContainer:new{
-        background = WHITE, bordersize = px(2), color = BLACK, radius = px(22),
-        padding = 0, padding_left = px(16), padding_right = px(16), padding_top = px(8), padding_bottom = px(8),
-        text(I.shuffle .. "  Aleatorio", 17, { bold = true }),
-    })
-    local head_buttons = HorizontalGroup:new{ align = "center",
-        self.all_frame, HorizontalSpan:new{ width = px(12) }, self.shuffle_btn_frame }
-    local info = VerticalGroup:new{ align = "left",
-        text(folderLabel(), 24, { bold = true, max = w / 2 }),
-        text(totalText(), 16, { color = DIM }) }
-    local header = FrameContainer:new{ bordersize = 0, padding = 0,
-        padding_left = px(26), padding_right = px(26), padding_top = px(18), padding_bottom = px(14),
-        ends(info, head_buttons, w - 2 * px(26)) }
-
     self.row_frames = {}
     local rows = VerticalGroup:new{ align = "center" }
     if #list == 0 then
-        rows[#rows + 1] = VerticalSpan:new{ width = px(30) }
-        rows[#rows + 1] = text(T("No hay archivos MP3 en %1", Music.folder()), 18, { color = DIM, max = width })
-        rows[#rows + 1] = VerticalSpan:new{ width = px(10) }
-        rows[#rows + 1] = text("Cópialos por USB o elige otra carpeta en ☰ del reproductor.", 16, { color = DIM, max = width })
+        rows[#rows + 1] = VerticalSpan:new{ width = u(30) }
+        rows[#rows + 1] = tx(T(tr("No MP3 files in %1"), Music.folder()), 16, { color = GRAY_TEXT, max = width })
+        rows[#rows + 1] = VerticalSpan:new{ width = u(8) }
+        rows[#rows + 1] = tx(tr("Copy them over USB or choose another folder in More."), 14, { color = GRAY_TEXT, max = width })
     end
     local first = (self.page - 1) * self.per_page + 1
     for i = first, math.min(#list, first + self.per_page - 1) do
         self.row_frames[i] = frame(self:row(i, list[i], false, width))
         rows[#rows + 1] = self.row_frames[i]
-        rows[#rows + 1] = VerticalSpan:new{ width = px(4) }
     end
     Music.saveDurations()
 
-    local content = VerticalGroup:new{ align = "center", header, rows }
-    local fw = w - px(40)
-    self.prev_page_frame = frame(text(self.page > 1 and "‹  Anterior" or " ", 17, { bold = true }))
-    self.next_page_frame = frame(text(self.page < self.pages and "Siguiente  ›" or " ", 17, { bold = true }))
-    local footer = FrameContainer:new{ bordersize = 0, padding = 0,
-        padding_left = px(20), padding_right = px(20), padding_bottom = px(14), padding_top = px(10),
-        OverlapGroup:new{
-            dimen = Geom:new{ w = fw, h = px(40) },
-            LeftContainer:new{ dimen = Geom:new{ w = fw, h = px(40) }, self.prev_page_frame },
-            CenterContainer:new{ dimen = Geom:new{ w = fw, h = px(40) },
-                pill(T("Página %1 de %2", self.page, self.pages), { size = 15 }) },
-            RightContainer:new{ dimen = Geom:new{ w = fw, h = px(40) }, self.next_page_frame },
-        } }
+    local content = VerticalGroup:new{ align = "center", header, VerticalSpan:new{ width = u(14) }, rows }
+    local fw = w - 2 * u(24)
+    self.prev_page_frame = frame(tx(self.page > 1 and tr("‹  Previous") or " ", 13, { semi = true }))
+    self.next_page_frame = frame(tx(self.page < self.pages and tr("Next  ›") or " ", 13, { semi = true }))
+    local pager = OverlapGroup:new{
+        dimen = Geom:new{ w = fw, h = pager_h },
+        LeftContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.prev_page_frame },
+        CenterContainer:new{ dimen = Geom:new{ w = fw, h = pager_h },
+            FrameContainer:new{ background = GRAY_LINE, bordersize = 0, radius = u(14), padding = 0,
+                padding_left = u(12), padding_right = u(12), padding_top = u(5), padding_bottom = u(5),
+                tx(T(tr("Page %1 of %2"), self.page, self.pages), 12, { semi = true }) } },
+        RightContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.next_page_frame },
+    }
+    local footer = VerticalGroup:new{ align = "center",
+        pager, VerticalSpan:new{ width = u(6) } }
+    if self.mini_frame then
+        footer[#footer + 1] = self.mini_frame
+        footer[#footer + 1] = VerticalSpan:new{ width = u(10) }
+    end
+    footer[#footer + 1] = VerticalSpan:new{ width = u(10) }
     self:assemble(content, footer)
 end
 
 function Songs:onMusicChange(change)
     if change == "list" then return self:redraw() end
+    if change == "pos" then
+        -- el tiempo del reproductor pequeño, una vez por segundo
+        local e = Music.status()
+        if self.mini_time_frame and math.floor(e.pos or 0) ~= self.mini_sec then
+            self:repaintPart(self.mini_time_frame, self:miniTime(), GRAY_LINE)
+        end
+        return
+    end
     if change ~= "track" and change ~= "state" then return end
+    -- otra canción (o la primera): el reproductor pequeño cambia de alto o aparece; se rehace todo
+    if change == "track" and not self.mini_frame then return self:redraw() end
     local list = Music.songs()
-    local width = Screen:getWidth() - 2 * px(18)
-    local ok = next(self.row_frames or {}) ~= nil
+    local width = Screen:getWidth() - 2 * u(16)
+    local ok = true
     for i, fr in pairs(self.row_frames or {}) do
         if list[i] then
             ok = self:repaintPart(fr, self:row(i, list[i], false, width)) and ok
         end
     end
+    if self.mini_frame then ok = self:repaintPart(self.mini_frame, self:mini() or self.mini_frame[1]) and ok end
     if not ok then self:redraw() end
 end
 
@@ -988,12 +1119,9 @@ end
 
 function Songs:deslizar(paso) self:turnPage(paso) end
 
---- Después de elegir: al reproductor (si venía de él, vuelve).
+--- Después de elegir: a «Sonando».
 function Songs:goToPlayer()
-    UIManager:close(self)
-    if not self.from_player then
-        UIManager:show(Player:new{})
-    end
+    M.irA("playing", self)
 end
 
 function Songs:tocar(ges)
@@ -1013,8 +1141,27 @@ function Songs:tocar(ges)
     end
     if dentro(self.prev_page_frame, ges) then self:turnPage(-1) return true end
     if dentro(self.next_page_frame, ges) then self:turnPage(1) return true end
+    if self.mini_frame then
+        if dentro(self.mini_play_frame, ges) then
+            self:repaintPart(self.mini_play_frame, self:miniButton("play", true), GRAY_LINE)
+            UIManager:scheduleIn(0.15, function() Music.toggle() end)
+            return true
+        end
+        if dentro(self.mini_next_frame, ges) then
+            self:repaintPart(self.mini_next_frame, self:miniButton("next", true), GRAY_LINE)
+            UIManager:scheduleIn(0.15, function()
+                Music.next(true)
+                if not self.closed then self:repaintPart(self.mini_next_frame, self:miniButton("next"), GRAY_LINE) end
+            end)
+            return true
+        end
+        if dentro(self.mini_frame, ges) then
+            M.irA(Music.current() and "playing" or "radio", self)
+            return true
+        end
+    end
     local list = Music.songs()
-    local width = Screen:getWidth() - 2 * px(18)
+    local width = Screen:getWidth() - 2 * u(16)
     for i, fr in pairs(self.row_frames or {}) do
         if dentro(fr, ges) and list[i] then
             self:repaintPart(fr, self:row(i, list[i], true, width))
@@ -1027,127 +1174,113 @@ function Songs:tocar(ges)
     end
 end
 
---- La flecha de la barra: volver.
-function Songs:onMenu()
-    if self.from_player then
-        UIManager:close(self)
-    else
-        self:goToPlayer()
-    end
-    return true
-end
-
 ---------------------------------------------------------------- radio por internet
 
---- Radio por internet (la misma disposición que la del K3aPlayer, con toques): la emisora puesta
--- (icono, nombre, estado), sus tres botones (anterior, play / detener, siguiente) y las emisoras
--- por páginas. Tocar una emisora la pone; deslizar cambia de página; ‹ vuelve y la radio sigue.
+--- Radio por internet: el título con el volumen, una tarjeta con la emisora puesta (icono, nombre,
+-- estado), sus tres botones (anterior, play / detener, siguiente) y las emisoras por páginas.
+-- Tocar una emisora la pone; deslizar cambia de página.
 local Radio = Screen_:extend{
     name = "kap_radio",
-    title = "Radio por internet",
-    icono_barra = "chevron.left",
+    tab = "radio",
     page = 1,
 }
 
 local RADIO_BUTTONS = { "prev", "play", "next" }
 
 local STATE_TEXT = {
-    connecting = "Conectando…", playing = "EN VIVO", paused = "Detenido",
-    error = "Sin conexión", stopped = "Detenido",
+    connecting = "Connecting…", playing = "LIVE", paused = "Stopped",
+    error = "No connection", stopped = "Stopped",
 }
 
 function Radio:build()
     local w, h = Screen:getWidth(), Screen:getHeight()
     local _st, i = Music.station()
+    self.radio_volume_frame = frame(self:volumeChip())
+    local title = tabHeader(tr("Radio"), tr("Internet radio · needs Wi-Fi"), self.radio_volume_frame)
     self.header_frame = frame(self:header())
-    self.state_frame = FrameContainer:new{ bordersize = 0, padding = 0, width = w, height = px(48),
-        self:stateLine() }
     local row = self:buttonRow()
     self.buttons_frame = FrameContainer:new{ bordersize = 0, padding = 0, width = w, height = row:getSize().h, row }
 
-    -- cuántas emisoras caben en la tarjeta
+    -- cuántas emisoras caben
     local all = Music.stations()
-    local footer = FrameContainer:new{ bordersize = 0, padding = px(12),
-        centered(text("Toca una emisora · desliza para cambiar de página · ‹ vuelve y la radio sigue", 14,
-            { color = DIM }), w - px(24)) }
-    local row_h = all[1] and (self:stationRow(1, false):getSize().h + px(2)) or px(60)
-    local used = self:topBar(w):getSize().h + px(20) + self.header_frame:getSize().h + px(12)
-        + px(48) + px(10) + row:getSize().h + px(18) + footer:getSize().h + px(8)
-    -- la tarjeta: márgenes, título y, si hace falta, el rótulo de página
-    local overhead = 2 * px(14) + text("A", 15):getSize().h + px(6)
-    self.per_page = math.max(1, math.floor((h - used - overhead) / row_h))
+    local row_h = u(46)
+    local used = self:topBar(w):getSize().h + title:getSize().h + u(16) + self.header_frame:getSize().h
+        + u(16) + row:getSize().h + u(18) + u(24) + u(10) + self:bottomHeight(nil)
+    self.per_page = math.max(1, math.floor((h - used) / row_h))
     self.pages = math.max(1, math.ceil(#all / self.per_page))
     if not self.page_set and i then self.page = math.floor((i - 1) / self.per_page) + 1 end
     self.page_set = true
     self.page = math.max(1, math.min(self.page, self.pages))
     self.list_frame = frame(self:stationList())
-    if self.pages == 1 then
-        -- una sola página: sin la indicación de deslizar (la misma altura)
-        footer = FrameContainer:new{ bordersize = 0, padding = px(12),
-            centered(text("Toca una emisora · ‹ vuelve y la radio sigue", 14, { color = DIM }), w - px(24)) }
-    end
 
     local content = VerticalGroup:new{
         align = "center",
-        VerticalSpan:new{ width = px(20) },
+        title,
+        VerticalSpan:new{ width = u(16) },
         self.header_frame,
-        VerticalSpan:new{ width = px(12) },
-        self.state_frame,
-        VerticalSpan:new{ width = px(10) },
+        VerticalSpan:new{ width = u(16) },
         self.buttons_frame,
-        VerticalSpan:new{ width = px(18) },
+        VerticalSpan:new{ width = u(18) },
         self.list_frame,
     }
     self.shown_station = i
-    self:assemble(content, footer)
+    self:assemble(content, nil)
 end
 
---- Icono de radio, nombre de la emisora y qué es.
+function Radio:volumeChip()
+    local w = tx(T(tr("Volume %1 %"), 100), 13, { semi = true }):getSize().w
+    return chip(T(tr("Volume %1 %"), Music.volume()), false, { w = w })
+end
+
+--- La tarjeta de la emisora: icono, nombre, qué es y el estado.
 function Radio:header()
     local w = Screen:getWidth()
-    local margin = px(36)
     local st = Music.station() or Music.stations()[Music.lastStation()]
-        or { name = "No hay emisoras", info = "" }
-    local size = px(140)
-    local cover = icon("radio", size, size, WHITE, function()
-        return FrameContainer:new{
-            background = CARD, bordersize = 0, radius = px(26), padding = 0,
-            CenterContainer:new{ dimen = Geom:new{ w = size, h = size },
-                text(I.wifi, 60, { color = Blitbuffer.COLOR_GRAY_3 }) },
-        }
+        or { name = tr("No stations"), info = "" }
+    local card_w = w - 2 * u(16)
+    local side = u(96)
+    local cover = icon("b_radio", side, side, GRAY_LINE, function()
+        return FrameContainer:new{ background = WHITE, bordersize = 0, radius = u(20), padding = 0,
+            CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+                tx(I.wifi, 44, { color = Blitbuffer.COLOR_GRAY_3 }) } }
     end)
-    local title_w = w - 2 * margin - size - px(26)
-    local info = VerticalGroup:new{
-        align = "left",
-        text(Music.station() and "AL AIRE" or "RADIO POR INTERNET", 15, { bold = true, color = DIM }),
-        VerticalSpan:new{ width = px(8) },
-        text(st.name, 26, { bold = true, max = title_w }),
-        VerticalSpan:new{ width = px(8) },
-        text(st.info or "", 16, { color = DIM, max = title_w }),
+    self.info_w = card_w - 2 * u(18) - side - u(18)
+    self.state_frame = frame(self:stateLine())
+    return FrameContainer:new{
+        background = GRAY_LINE, bordersize = 0, radius = u(24), padding = u(18), width = card_w,
+        HorizontalGroup:new{ align = "center",
+            cover, HorizontalSpan:new{ width = u(18) },
+            VerticalGroup:new{ align = "left",
+                tx(st.name, 21, { bold = true, max = self.info_w }),
+                VerticalSpan:new{ width = u(6) },
+                tx(st.info or "", 13, { color = GRAY_TEXT, max = self.info_w }),
+                VerticalSpan:new{ width = u(10) },
+                self.state_frame,
+            },
+        },
     }
-    local header = HorizontalGroup:new{ align = "center",
-        HorizontalSpan:new{ width = margin }, cover, HorizontalSpan:new{ width = px(26) }, info }
-    return LeftContainer:new{ dimen = Geom:new{ w = w, h = header:getSize().h }, header }
 end
 
---- «EN VIVO · 12:30 escuchados», «Conectando…», «Detenido»… y el volumen (tocarlo lo cambia).
+--- «EN VIVO · 12:30 escuchados», «Conectando…», «Detenido»… (de ancho fijo: se repinta sola).
 function Radio:stateLine()
-    local w = Screen:getWidth()
     local e = Music.status()
     local on = Music.station() ~= nil
     local state = on and (e.state or "stopped") or "stopped"
     self.shown_pos = e.pos or 0
-    local left = pill(STATE_TEXT[state] or state, (state == "playing") and { bg = BLACK, color = WHITE } or nil)
-    local listened = (on and state == "playing") and T("%1 escuchados", Mp3.time(e.pos or 0)) or ""
-    local row = HorizontalGroup:new{ align = "center", left, HorizontalSpan:new{ width = px(12) },
-        text(listened, 17, { color = DIM }) }
-    self.radio_volume_frame = frame(pill(I.volume .. "  " .. T("Volumen %1 %", Music.volume()), { size = 15 }))
-    return CenterContainer:new{ dimen = Geom:new{ w = w, h = px(48) },
-        ends(row, self.radio_volume_frame, w - 2 * px(36)) }
+    local live = state == "playing"
+    local label = FrameContainer:new{
+        background = live and BLACK or WHITE, bordersize = 0, radius = u(12), padding = 0,
+        padding_left = u(10), padding_right = u(10), padding_top = u(3), padding_bottom = u(3),
+        tx(tr(STATE_TEXT[state] or state), 11, { bold = true, color = live and WHITE or BLACK }) }
+    local listened = (on and live) and T(tr("%1 listened"), Mp3.time(e.pos or 0)) or ""
+    local row = HorizontalGroup:new{ align = "center", label, HorizontalSpan:new{ width = u(10) },
+        tx(listened, 12, { color = GRAY_TEXT }) }
+    return LeftContainer:new{ dimen = Geom:new{ w = self.info_w or u(300), h = u(26) }, row }
 end
 
+--- ⏸ solo si suena la radio (con una canción sonando, ▶ pone la emisora).
 function Radio:buttonState()
-    return { state = Music.playing() and "playing" or "paused" }
+    return { state = (Music.station() and Music.playing()) and "playing" or "paused" }
 end
 
 function Radio:buttonRow()
@@ -1155,7 +1288,7 @@ function Radio:buttonRow()
     local row = HorizontalGroup:new{ align = "center" }
     self.button_frames = {}
     for n, id in ipairs(RADIO_BUTTONS) do
-        if n > 1 then row[#row + 1] = HorizontalSpan:new{ width = px(36) } end
+        if n > 1 then row[#row + 1] = HorizontalSpan:new{ width = u(36) } end
         self.button_frames[n] = frame(Player.button(self, id, false, e))
         row[#row + 1] = self.button_frames[n]
     end
@@ -1174,77 +1307,90 @@ function Radio:repaintButtons(which, pressed)
     return true
 end
 
---- Una emisora: ♪ y en negro la que suena; gris un momento al tocarla.
+--- Una emisora: en negro la que suena; gris un momento al tocarla.
 function Radio:stationRow(n, pressed)
     local st = Music.stations()[n]
-    local width = Screen:getWidth() - 2 * px(24) - 2 * px(16)
+    local width = Screen:getWidth() - 2 * u(16)
     local _s, on = Music.station()
     local playing = on == n
     local bg = nil
     if playing then bg = pressed and Blitbuffer.COLOR_GRAY_4 or BLACK
-    elseif pressed then bg = FOCUS end
+    elseif pressed then bg = GRAY_SOFT end
     local color = playing and WHITE or BLACK
     -- a la derecha solo el formato («HE-AAC 64 kbps»), sin la cadena; el nombre usa el resto
     local fmt = ((st.info or ""):match("([^·]+)$") or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    local right = text(fmt, 15, { color = playing and WHITE or DIM })
-    local inner = width - px(24)
-    local name_max = inner - px(30) - px(12) - right:getSize().w - px(16)
-    return FrameContainer:new{
-        background = bg, bordersize = 0, radius = px(18), padding = 0,
-        padding_left = px(12), padding_right = px(12), padding_top = px(9), padding_bottom = px(9),
-        ends(HorizontalGroup:new{ align = "center",
-                CenterContainer:new{ dimen = Geom:new{ w = px(30), h = px(26) },
-                    text(playing and I.music or tostring(n), 16, { bold = true, color = playing and WHITE or DIM }) },
-                HorizontalSpan:new{ width = px(12) },
-                text(st.name, 20, { bold = pressed or playing, color = color, max = name_max }) },
-            right, inner),
+    local right = tx(fmt, 12, { color = playing and WHITE or GRAY_TEXT })
+    local inner = width - 2 * u(12)
+    local body = FrameContainer:new{
+        background = bg, bordersize = 0, radius = u(14), padding = 0,
+        padding_left = u(12), padding_right = u(12),
+        CenterContainer:new{ dimen = Geom:new{ w = inner, h = u(46) - 1 },
+            ends(tx(st.name, 15, { semi = playing or pressed, color = color,
+                max = inner - right:getSize().w - u(16) }), right, inner) },
     }
+    return VerticalGroup:new{ align = "center", body,
+        LineWidget:new{ background = bg and WHITE or GRAY_LINE, dimen = Geom:new{ w = inner, h = 1 } } }
+end
+
+--- «Editar»: abre la lista para elegir emisoras sugeridas o añadir la propia.
+function Radio:editChip(pressed)
+    local t = tx(tr("Edit"), 12, { semi = true })
+    return FrameContainer:new{
+        background = pressed and GRAY_SOFT or GRAY_LINE, bordersize = 0, radius = u(14), padding = 0,
+        padding_left = u(12), padding_right = u(12), padding_top = u(5), padding_bottom = u(5), t }
 end
 
 function Radio:stationList()
-    local w = Screen:getWidth()
     local all = Music.stations()
     self.station_frames = {}
-    local title = "EMISORAS"
-    if self.pages > 1 then title = title .. "  ·  " .. T("página %1 de %2", self.page, self.pages) end
-    local card = VerticalGroup:new{ align = "left", text(title, 15, { bold = true, color = DIM }),
-        VerticalSpan:new{ width = px(6) } }
+    local title = tr("STATIONS")
+    if self.pages > 1 then title = title .. "  ·  " .. T(tr("page %1 of %2"), self.page, self.pages) end
+    local width = Screen:getWidth() - 2 * u(16)
+    self.edit_frame = frame(self:editChip())
+    local list = VerticalGroup:new{ align = "left",
+        FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12), padding_bottom = u(6),
+            ends(tx(title, 12, { bold = true, color = GRAY_TEXT }), self.edit_frame, width - u(12)) } }
     local first = (self.page - 1) * self.per_page + 1
     for n = first, math.min(#all, first + self.per_page - 1) do
         self.station_frames[n] = frame(self:stationRow(n))
-        card[#card + 1] = self.station_frames[n]
-        card[#card + 1] = VerticalSpan:new{ width = px(2) }
+        list[#list + 1] = self.station_frames[n]
     end
-    return FrameContainer:new{
-        background = CARD, bordersize = 0, radius = px(24), padding = px(14),
-        padding_left = px(16), padding_right = px(16), width = w - 2 * px(24),
-        card,
-    }
+    return list
 end
 
 function Radio:onMusicChange(change)
+    if change == "stations" then
+        -- cambió la lista (desde el editor, que está encima): se rehace sin pintar; se verá al volver
+        if UIManager:getNthTopWidget() == self then return self:redraw() end
+        self.copy_ok = false
+        self:build()
+        return
+    end
     if change == "pos" then
         -- cada 30 s (cada repintado gasta CPU que también usa el sonido)
         local pos = Music.status().pos or 0
         if math.floor(pos / 30) == math.floor((self.shown_pos or 0) / 30) then return end
-        self:repaintPart(self.state_frame, self:stateLine())
+        self:repaintPart(self.state_frame, self:stateLine(), GRAY_LINE)
         return
     end
-    if change == "state" or change == "volume" then
-        self:repaintPart(self.state_frame, self:stateLine())
-        if change == "state" then self:repaintButtons({ 2 }) end
+    if change == "volume" then
+        self:repaintPart(self.radio_volume_frame, self:volumeChip())
+        return
+    end
+    if change == "state" then
+        self:repaintPart(self.state_frame, self:stateLine(), GRAY_LINE)
+        self:repaintButtons({ 2 })
         return
     end
     if change == "track" then
-        -- otra emisora: cabecera, estado, ▶ / ‖ y las dos filas que cambian (si están en esta página)
+        -- otra emisora: la tarjeta, ▶ / ‖ y las dos filas que cambian (si están en esta página)
         local _s, i = Music.station()
         local ok = self:repaintPart(self.header_frame, self:header())
-        ok = self:repaintPart(self.state_frame, self:stateLine()) and ok
         ok = self:repaintButtons({ 2 }) and ok
         -- (sin ipairs: si antes no sonaba ninguna, la primera es nil y ipairs se pararía ahí)
         for _k, n in pairs({ self.shown_station or false, i or false }) do
             if n and self.station_frames and self.station_frames[n] then
-                ok = self:repaintPart(self.station_frames[n], self:stationRow(n), CARD) and ok
+                ok = self:repaintPart(self.station_frames[n], self:stationRow(n)) and ok
             end
         end
         self.shown_station = i
@@ -1290,15 +1436,24 @@ function Radio:tocar(ges)
         if dentro(fr, ges) then self:apretar(n) return true end
     end
     if dentro(self.radio_volume_frame, ges) then M.elegirVolumen() return true end
+    if dentro(self.edit_frame, ges) then
+        self:repaintPart(self.edit_frame, self:editChip(true))
+        UIManager:scheduleIn(0.15, function()
+            if self.closed then return end
+            self:repaintPart(self.edit_frame, self:editChip())
+            UIManager:show(M.StationsEditor:new{})
+        end)
+        return true
+    end
     for n, fr in pairs(self.station_frames or {}) do
         if dentro(fr, ges) then
-            self:repaintPart(fr, self:stationRow(n, true), CARD)
+            self:repaintPart(fr, self:stationRow(n, true))
             UIManager:scheduleIn(0.15, function()
                 if self.closed then return end
                 local _s, on = Music.station()
                 -- la que ya suena: tocarla otra vez no la corta
                 if on == n and Music.playing() then
-                    self:repaintPart(fr, self:stationRow(n), CARD)
+                    self:repaintPart(fr, self:stationRow(n))
                 else
                     Music.playStation(n)
                 end
@@ -1308,12 +1463,250 @@ function Radio:tocar(ges)
     end
 end
 
---- La flecha de la barra: volver (la radio sigue sonando).
-function Radio:onMenu()
-    UIManager:close(self)
-    if not self.from_player then UIManager:show(Player:new{}) end
-    return true
+---------------------------------------------------------------- emisoras: elegir y añadir
+
+--- Editar la lista de emisoras: las del usuario (con «Quitar»), una fila para añadir la propia y
+-- las sugeridas por grupos (con «Añadir», o «Añadida ✓» si ya está). Por páginas, como Canciones.
+local StationsEditor = Screen_:extend{
+    name = "kap_emisoras",
+    title = "Stations",
+    icono_barra = "chevron.left",
+    page = 1,
+}
+
+local ED_SECTION, ED_ROW, ED_OWN = 34, 56, 60
+
+--- Lo que va en la lista, en orden: rótulos, las del usuario, la fila «añadir la propia», sugeridas.
+function StationsEditor:items()
+    local items = {}
+    local mine = Music.stations()
+    items[#items + 1] = { kind = "section", text = T(tr("Your stations · %1"), #mine) }
+    for _k, st in ipairs(mine) do items[#items + 1] = { kind = "mine", st = st } end
+    if #mine == 0 then items[#items + 1] = { kind = "empty" } end
+    items[#items + 1] = { kind = "own" }
+    self.catalog = {}
+    for _k, g in ipairs(Music.suggested()) do
+        items[#items + 1] = { kind = "section", text = tr("Suggested") .. " · " .. tr(g.group) }
+        for _j, st in ipairs(g.stations) do
+            self.catalog[st.url] = true
+            items[#items + 1] = { kind = "sug", st = st }
+        end
+    end
+    return items
 end
+
+local function altoItem(it)
+    if it.kind == "section" then return u(ED_SECTION) end
+    if it.kind == "own" then return u(ED_OWN) end
+    return u(ED_ROW)
+end
+
+--- Reparte los elementos en páginas que quepan en alto (un rótulo no queda solo al pie).
+local function paginar(items, alto)
+    local pages, actual, usado = {}, {}, 0
+    for i, it in ipairs(items) do
+        local h = altoItem(it)
+        local siguiente = items[i + 1]
+        local need = h + ((it.kind == "section" and siguiente) and altoItem(siguiente) or 0)
+        if #actual > 0 and usado + need > alto then
+            pages[#pages + 1] = actual
+            actual, usado = {}, 0
+        end
+        actual[#actual + 1] = i
+        usado = usado + h
+    end
+    if #actual > 0 then pages[#pages + 1] = actual end
+    return pages
+end
+
+--- La píldora de la derecha de una fila.
+local function accion(t, negra, pressed)
+    local bg = negra and BLACK or WHITE
+    if pressed then bg = negra and Blitbuffer.COLOR_GRAY_4 or GRAY_SOFT end
+    local border = negra and 0 or math.max(1, u(1.5))
+    return FrameContainer:new{
+        background = bg, bordersize = border, color = GRAY_EDGE, radius = u(18), padding = 0,
+        padding_left = u(14) - border, padding_right = u(14) - border,
+        CenterContainer:new{ dimen = Geom:new{ w = tx(t, 13, { semi = true }):getSize().w, h = u(36) - 2 * border },
+            tx(t, 13, { semi = true, color = negra and WHITE or BLACK }) },
+    }
+end
+
+function StationsEditor:actionFor(it, pressed)
+    if it.kind == "mine" then return accion(tr("Remove"), false, pressed) end
+    if Music.stationIndex(it.st.url) then return accion("✓ " .. tr("Added"), false, pressed) end
+    return accion("+ " .. tr("Add"), true, pressed)
+end
+
+function StationsEditor:row(it, pressed)
+    local width = Screen:getWidth() - 2 * u(16)
+    local inner = width - 2 * u(12)
+    if it.kind == "section" then
+        return FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12),
+            LeftContainer:new{ dimen = Geom:new{ w = width - u(12), h = u(ED_SECTION) },
+                tx(it.text, 12, { bold = true, color = GRAY_TEXT, max = width - u(12) }) } }
+    end
+    if it.kind == "empty" then
+        return FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12),
+            LeftContainer:new{ dimen = Geom:new{ w = width - u(12), h = u(ED_ROW) },
+                tx(tr("Your list is empty: add stations from the suggestions below."), 13,
+                    { color = GRAY_TEXT, max = width - u(12) }) } }
+    end
+    if it.kind == "own" then
+        return CenterContainer:new{ dimen = Geom:new{ w = width, h = u(ED_OWN) },
+            FrameContainer:new{
+                background = pressed and GRAY_SOFT or GRAY_LINE, bordersize = 0, radius = u(22), padding = 0,
+                CenterContainer:new{ dimen = Geom:new{ w = width, h = u(44) },
+                    tx("+  " .. tr("Add your own station…"), 14, { semi = true }) } } }
+    end
+    local right = self:actionFor(it, pressed)
+    local _s, on = Music.station()
+    local playing = it.kind == "mine" and on and Music.stations()[on] and Music.stations()[on].url == it.st.url
+    local max = inner - right:getSize().w - u(16)
+    local left = VerticalGroup:new{ align = "left",
+        tx((playing and (I.volume .. "  ") or "") .. it.st.name, 15, { semi = true, max = max }),
+        VerticalSpan:new{ width = u(2) },
+        tx(it.st.info or "", 11, { color = GRAY_TEXT, max = max }),
+    }
+    return VerticalGroup:new{ align = "center",
+        FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12), padding_right = u(12),
+            CenterContainer:new{ dimen = Geom:new{ w = inner, h = u(ED_ROW) - 1 }, ends(left, right, inner) } },
+        LineWidget:new{ background = GRAY_LINE, dimen = Geom:new{ w = inner, h = 1 } } }
+end
+
+function StationsEditor:build()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    self.all = self:items()
+    local pager_h = u(44)
+    local free = h - self:topBar(w):getSize().h - u(8) - pager_h - u(16)
+    self.page_list = paginar(self.all, free)
+    self.pages = #self.page_list
+    self.page = math.max(1, math.min(self.page, self.pages))
+    self.row_frames = {}
+    local rows = VerticalGroup:new{ align = "center", VerticalSpan:new{ width = u(8) } }
+    for _k, i in ipairs(self.page_list[self.page] or {}) do
+        self.row_frames[i] = frame(self:row(self.all[i]))
+        rows[#rows + 1] = self.row_frames[i]
+    end
+    local fw = w - 2 * u(24)
+    self.prev_page_frame = frame(tx(self.page > 1 and tr("‹  Previous") or " ", 13, { semi = true }))
+    self.next_page_frame = frame(tx(self.page < self.pages and tr("Next  ›") or " ", 13, { semi = true }))
+    local footer = VerticalGroup:new{ align = "center",
+        OverlapGroup:new{
+            dimen = Geom:new{ w = fw, h = pager_h },
+            LeftContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.prev_page_frame },
+            CenterContainer:new{ dimen = Geom:new{ w = fw, h = pager_h },
+                FrameContainer:new{ background = GRAY_LINE, bordersize = 0, radius = u(14), padding = 0,
+                    padding_left = u(12), padding_right = u(12), padding_top = u(5), padding_bottom = u(5),
+                    tx(T(tr("Page %1 of %2"), self.page, self.pages), 12, { semi = true }) } },
+            RightContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.next_page_frame },
+        },
+        VerticalSpan:new{ width = u(16) } }
+    self:assemble(rows, footer)
+end
+
+function StationsEditor:onMusicChange(change)
+    if change == "stations" then self:redraw() end
+end
+
+function StationsEditor:turnPage(delta)
+    local p = math.max(1, math.min(self.pages, self.page + delta))
+    if p == self.page then return end
+    self.page = p
+    self:redraw()
+end
+
+function StationsEditor:deslizar(paso) self:turnPage(paso) end
+
+--- Quitar: las propias (que no están en las sugeridas) piden confirmación, porque se pierde su dirección.
+function StationsEditor:quitar(st)
+    if self.catalog[st.url] then
+        Music.removeStation(st.url)
+        return
+    end
+    local ConfirmBox = require("ui/widget/confirmbox")
+    UIManager:show(ConfirmBox:new{
+        text = T(tr("Remove “%1”?\n\nTo add it again you will need its address."), st.name),
+        ok_text = tr("Remove"), cancel_text = tr("Cancel"),
+        ok_callback = function() Music.removeStation(st.url) end,
+    })
+end
+
+function StationsEditor:tocar(ges)
+    if dentro(self.prev_page_frame, ges) then self:turnPage(-1) return true end
+    if dentro(self.next_page_frame, ges) then self:turnPage(1) return true end
+    for i, fr in pairs(self.row_frames or {}) do
+        local it = self.all[i]
+        if dentro(fr, ges) and (it.kind == "mine" or it.kind == "sug" or it.kind == "own") then
+            -- en una emisora del usuario, tocar el nombre la pone; la píldora de la derecha quita
+            local en_accion = it.kind == "own" or ges.pos.x > fr.dimen.x + fr.dimen.w * 0.6
+            if it.kind == "mine" and not en_accion then
+                local n = Music.stationIndex(it.st.url)
+                if n then Music.playStation(n) end
+                return true
+            end
+            self:repaintPart(fr, self:row(it, true))
+            UIManager:scheduleIn(0.15, function()
+                if self.closed then return end
+                self:repaintPart(fr, self:row(it))
+                if it.kind == "own" then
+                    M.anadirEmisora()
+                elseif it.kind == "mine" then
+                    self:quitar(it.st)
+                elseif Music.stationIndex(it.st.url) then
+                    Music.removeStation(it.st.url)
+                else
+                    Music.addStation(it.st)
+                end
+            end)
+            return true
+        end
+    end
+end
+
+--- Añadir una emisora propia: nombre y dirección (AAC o HE-AAC). Se añade y se pone, para probarla.
+function M.anadirEmisora()
+    local MultiInputDialog = require("ui/widget/multiinputdialog")
+    local dialog
+    dialog = MultiInputDialog:new{
+        title = tr("Add your own station"),
+        description = tr("The stream must be AAC or HE-AAC (not MP3), over http or https."),
+        fields = {
+            { text = "", hint = tr("Name") },
+            { text = "", hint = "http://…" },
+        },
+        buttons = { {
+            { text = tr("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = tr("Add"), is_enter_default = true, callback = function()
+                local f = dialog:getFields()
+                local nombre = (f[1] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                local url = (f[2] or ""):gsub("%s", "")
+                if nombre == "" or not url:match("^https?://[^/]+") then
+                    UIManager:show(InfoMessage:new{
+                        text = tr("Type a name and an address that starts with http:// or https://"), timeout = 4 })
+                    return
+                end
+                UIManager:close(dialog)
+                if Music.stationIndex(url) then
+                    UIManager:show(InfoMessage:new{ text = tr("That station is already in your list."), timeout = 3 })
+                    return
+                end
+                if not Music.addStation({ name = nombre, info = tr("Your station") .. " · AAC", url = url, codec = "aac" }) then
+                    UIManager:show(InfoMessage:new{ text = tr("Could not save the station list."), timeout = 4 })
+                    return
+                end
+                -- ponerla: así se ve enseguida si conecta («EN VIVO») o no («Sin conexión»)
+                local n = Music.stationIndex(url)
+                if n then Music.playStation(n) end
+                UIManager:show(InfoMessage:new{ text = T(tr("“%1” added. Playing it to test it."), nombre), timeout = 3 })
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+M.StationsEditor = StationsEditor
 
 M.Radio = Radio
 
@@ -1386,13 +1779,13 @@ function VolumeSlider:build()
     self.bar_frame = frame(self:bar())
     self.minus_frame = frame(roundButton("−", px(72)))
     self.plus_frame = frame(roundButton("+", px(72)))
-    self.done_frame = frame(pill("Listo", { bg = BLACK, color = WHITE, size = 18 }))
+    self.done_frame = frame(pill(tr("Done"), { bg = BLACK, color = WHITE, size = 18 }))
     local inner = self.card_w - 2 * px(26)
     self.card = FrameContainer:new{
         background = WHITE, bordersize = px(3), color = BLACK, radius = px(28),
         padding = px(26), padding_top = px(20), padding_bottom = px(22),
         VerticalGroup:new{ align = "center",
-            ends(text(I.volume .. "  VOLUMEN", 16, { bold = true, color = DIM }), self.value_frame, inner),
+            ends(text(I.volume .. "  " .. tr("VOLUME"), 16, { bold = true, color = DIM }), self.value_frame, inner),
             VerticalSpan:new{ width = px(14) },
             HorizontalGroup:new{ align = "center",
                 self.minus_frame, HorizontalSpan:new{ width = px(18) },
@@ -1510,7 +1903,7 @@ M.VolumeSlider = VolumeSlider
 -- lista de KAP se pone al día sola. ‹ apaga el servidor.
 local WifiScreen = Screen_:extend{
     name = "kap_wifi",
-    title = "Canciones por Wi-Fi",
+    title = "Songs over Wi-Fi",
     icono_barra = "chevron.left",
 }
 
@@ -1529,7 +1922,7 @@ function WifiScreen:init()
         al_cambio = function(tipo, nombre) self:evento(tipo, nombre) end,
     }
     local ok, err = self.servidor:iniciar()
-    self.error = not ok and (err or "No se pudo encender el servidor") or nil
+    self.error = not ok and (err or tr("Could not start the server")) or nil
     self.ip = Wifi.ip()
     -- que el Kindle no se duerma mientras el servidor está encendido
     os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1")
@@ -1538,9 +1931,9 @@ end
 
 function WifiScreen:evento(tipo, nombre)
     local t
-    if tipo == "conectado" then t = "Se conectó un navegador"
-    elseif tipo == "subida" then t = "Recibida: " .. nombre
-    elseif tipo == "eliminada" then t = "Eliminada: " .. nombre
+    if tipo == "conectado" then t = tr("A browser connected")
+    elseif tipo == "subida" then t = tr("Received: ") .. nombre
+    elseif tipo == "eliminada" then t = tr("Deleted: ") .. nombre
     else return end
     table.insert(self.actividad, 1, os.date("%H:%M") .. "  " .. t)
     while #self.actividad > MAX_ACTIVIDAD do table.remove(self.actividad) end
@@ -1552,9 +1945,9 @@ function WifiScreen:activityCard()
     local w = Screen:getWidth()
     local inner = w - 2 * px(24) - 2 * px(20)
     local g = VerticalGroup:new{ align = "left",
-        text("ACTIVIDAD", 15, { bold = true, color = DIM }), VerticalSpan:new{ width = px(8) } }
+        text(tr("ACTIVITY"), 15, { bold = true, color = DIM }), VerticalSpan:new{ width = px(8) } }
     if #self.actividad == 0 then
-        g[#g + 1] = text("Todavía nada", 17, { color = DIM })
+        g[#g + 1] = text(tr("Nothing yet"), 17, { color = DIM })
     end
     for _k, l in ipairs(self.actividad) do
         g[#g + 1] = text(l, 17, { max = inner })
@@ -1585,25 +1978,25 @@ function WifiScreen:build()
     if self.error or not self.ip then
         add(text(I.wifi, 80, { color = DIM }))
         gap(20)
-        add(box(self.error and ("No se pudo encender el servidor: " .. self.error)
-            or "No hay conexión Wi-Fi. Conéctate a una red en los ajustes del Kindle y vuelve a abrir esta pantalla.", 20))
+        add(box(self.error and (tr("Could not start the server") .. ": " .. self.error)
+            or tr("No Wi-Fi connection. Connect to a network in the Kindle settings and open this screen again."), 20))
     else
-        add(box("En el navegador de un celular o un PC conectado a la misma red Wi-Fi, abre:", 19))
+        add(box(tr("In the browser of a phone or computer on the same Wi-Fi network, open:"), 19))
         gap(16)
         add(pill(T("http://%1:%2", self.ip, self.servidor.puerto), { bg = BLACK, color = WHITE, size = 28 }))
         gap(30)
-        add(text("CÓDIGO PARA ENTRAR", 15, { bold = true, color = DIM }))
+        add(text(tr("ACCESS CODE"), 15, { bold = true, color = DIM }))
         gap(6)
         add(text(self.servidor.pin:gsub("(%d)", "%1 "):sub(1, -2), 56, { bold = true }))
         gap(24)
-        add(box("Ahí puedes subir canciones MP3 y eliminar las que sobran (marca los posibles duplicados).", 17,
+        add(box(tr("There you can upload MP3 songs and delete the ones you don't need (possible duplicates are marked)."), 17,
             { color = DIM }))
         gap(30)
         self.activity_frame = frame(self:activityCard())
         add(self.activity_frame)
     end
     local footer = FrameContainer:new{ bordersize = 0, padding = px(12),
-        centered(text("La música sigue sonando · ‹ apaga el servidor", 14, { color = DIM }), w - px(24)) }
+        centered(text(tr("The music keeps playing · ‹ turns the server off"), 14, { color = DIM }), w - px(24)) }
     self:assemble(content, footer)
 end
 
@@ -1641,7 +2034,7 @@ M.WifiScreen = WifiScreen
 -- su licencia). ‹ vuelve.
 local About = Screen_:extend{
     name = "kap_acerca",
-    title = "Acerca de KAP",
+    title = "About KAP",
     icono_barra = "chevron.left",
 }
 
@@ -1667,27 +2060,27 @@ function About:build()
     gap(22)
     add(text("KAP", 40, { bold = true }))
     gap(8)
-    add(box("Música y radio por internet en el Kindle, por parlantes o audífonos Bluetooth.", 19))
+    add(box(tr("Music and internet radio on the Kindle, through Bluetooth speakers or headphones."), 19))
     gap(26)
     local nombre = M.dispositivoBluetooth and M.dispositivoBluetooth()
-    add(box(I.bluetooth .. "  " .. (nombre or "Sin Bluetooth conectado"), 17, { color = DIM }))
+    add(box(I.bluetooth .. "  " .. (nombre or tr("No Bluetooth connected")), 17, { color = DIM }))
     gap(6)
     add(box(T("%1  %2 · %3", I.folder, Music.folder(), totalText()), 17, { color = DIM }))
     gap(40)
     add(FrameContainer:new{
         background = CARD, bordersize = 0, radius = px(24), padding = px(20), width = w - 2 * px(24),
         VerticalGroup:new{ align = "left",
-            text("CRÉDITOS", 15, { bold = true, color = DIM }),
+            text(tr("CREDITS"), 15, { bold = true, color = DIM }),
             VerticalSpan:new{ width = px(10) },
-            box("Funciona sobre KOReader (AGPL-3.0).", 16, { align = "left", bg = CARD }),
+            box(tr("Runs on KOReader (AGPL-3.0)."), 16, { align = "left", bg = CARD }),
             VerticalSpan:new{ width = px(8) },
-            box("MP3: minimp3, de lieff (CC0).", 16, { align = "left", bg = CARD }),
+            box(tr("MP3: minimp3, by lieff (CC0)."), 16, { align = "left", bg = CARD }),
             VerticalSpan:new{ width = px(8) },
-            box("Radio AAC: FAAD2 2.11.4 (GPL v2 o posterior). Code from FAAD2 is copyright (c) Nero AG, www.nero.com", 16, { align = "left", bg = CARD }),
+            box(tr("AAC radio: FAAD2 2.11.4 (GPL v2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com"), 16, { align = "left", bg = CARD }),
         },
     })
     local footer = FrameContainer:new{ bordersize = 0, padding = px(12),
-        centered(text("‹ vuelve", 14, { color = DIM }), w - px(24)) }
+        centered(text(tr("‹ back"), 14, { color = DIM }), w - px(24)) }
     self:assemble(content, footer)
 end
 
@@ -1706,14 +2099,36 @@ function M.elegirVolumen()
     UIManager:show(VolumeSlider:new{})
 end
 
+--- El nombre de un ajuste de idioma, para mostrarlo.
+function M.nombreIdioma(v)
+    if v == "en" then return "English" end
+    if v == "es" then return "Español" end
+    return T(tr("Automatic (%1)"), Idioma.kindle() == "es" and "Español" or "English")
+end
+
+--- Elegir el idioma: automático (el del Kindle), inglés o español. Cambia en el acto: la pantalla
+-- se rehace; el menú desplegable lo toma la próxima vez que se abra.
+function M.elegirIdioma()
+    local actual = Idioma.setting()
+    local o = {}
+    for _k, v in ipairs(Idioma.SETTINGS) do
+        o[#o + 1] = { text = M.nombreIdioma(v), current = actual == v, on_tap = function()
+            Idioma.set(v)
+            local top = UIManager:getNthTopWidget()
+            if top and top.redraw then top:redraw() end
+        end }
+    end
+    choose(tr("Language"), o)
+end
+
 function M.elegirTemporizador()
     local left = Music.sleepLeft()
     local o = {}
     for _k, m in ipairs({ 15, 30, 45, 60, 90 }) do
-        o[#o + 1] = { text = T("%1 minutos", m), on_tap = function() Music.sleepIn(m) end }
+        o[#o + 1] = { text = T(tr("%1 minutes"), m), on_tap = function() Music.sleepIn(m) end }
     end
-    o[#o + 1] = { text = "Sin temporizador", current = not left, on_tap = function() Music.sleepIn(nil) end }
-    choose("Detener la música en…", o)
+    o[#o + 1] = { text = tr("No timer"), current = not left, on_tap = function() Music.sleepIn(nil) end }
+    choose(tr("Stop the music in…"), o)
 end
 
 function M.elegirCarpeta()
@@ -1733,7 +2148,7 @@ function M.elegirCarpeta()
         }
     end
     local ok_chooser, chooser = pcall(PathChooser.new, PathChooser, {
-        title = "Carpeta de música",
+        title = tr("Music folder"),
         select_directory = true,
         select_file = false,
         show_files = true,
@@ -1748,7 +2163,7 @@ function M.elegirCarpeta()
     FileManager.instance = antes
     if not ok_chooser then
         require("logger").warn("[KAP] carpeta:", chooser)
-        UIManager:show(InfoMessage:new{ text = "No se pudo abrir el selector de carpetas.", timeout = 4 })
+        UIManager:show(InfoMessage:new{ text = tr("Could not open the folder chooser."), timeout = 4 })
         return
     end
     UIManager:show(chooser)
@@ -1757,13 +2172,13 @@ end
 function M.irAMinuto()
     local dialog
     dialog = InputDialog:new{
-        title = "Ir al minuto",
-        description = "Escribe minutos:segundos (por ejemplo 1:30) o solo los minutos.",
+        title = tr("Go to minute"),
+        description = tr("Type minutes:seconds (for example 1:30) or just the minutes."),
         input = "", input_hint = "1:30",
         input_type = "string",
         buttons = { {
-            { text = "Cancelar", id = "close", callback = function() UIManager:close(dialog) end },
-            { text = "Ir", is_enter_default = true, callback = function()
+            { text = tr("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = tr("Go"), is_enter_default = true, callback = function()
                 local t = dialog:getInputText()
                 UIManager:close(dialog)
                 local m, s = t:match("^%s*(%d+)%s*[:%.]%s*(%d+)%s*$")
@@ -1783,7 +2198,7 @@ end
 function M.conectividad()
     local ok, NetworkMgr = pcall(require, "ui/network/manager")
     if not ok or not NetworkMgr then
-        UIManager:show(InfoMessage:new{ text = "Las opciones de red no están disponibles.", timeout = 3 })
+        UIManager:show(InfoMessage:new{ text = tr("Network options are not available."), timeout = 3 })
         return
     end
     local function alCambiar()
@@ -1795,26 +2210,26 @@ function M.conectividad()
     local conectado = encendido and NetworkMgr:isConnected()
     local red = conectado and NetworkMgr.getCurrentNetwork and NetworkMgr:getCurrentNetwork()
     local o = {}
-    o[#o + 1] = { section = "WI-FI · " .. (conectado and ("conectado" .. (red and red.ssid and (" a " .. red.ssid) or ""))
-        or (encendido and "encendido, sin conexión" or "apagado")) }
-    o[#o + 1] = { text = encendido and "Apagar el Wi-Fi" or "Encender el Wi-Fi", on_tap = function()
+    o[#o + 1] = { section = "WI-FI · " .. (conectado and (red and red.ssid and T(tr("connected to %1"), red.ssid) or tr("connected"))
+        or (encendido and tr("on, not connected") or tr("turned off"))) }
+    o[#o + 1] = { text = encendido and tr("Turn Wi-Fi off") or tr("Turn Wi-Fi on"), on_tap = function()
         if encendido then
             NetworkMgr:toggleWifiOff(alCambiar, true)
         else
             NetworkMgr:toggleWifiOn(alCambiar, false, true)
         end
     end }
-    o[#o + 1] = { text = "Elegir una red Wi-Fi…", on_tap = function()
+    o[#o + 1] = { text = tr("Choose a Wi-Fi network…"), on_tap = function()
         local function lista() NetworkMgr:reconnectOrShowNetworkMenu(alCambiar, true) end
         if NetworkMgr:isWifiOn() then lista()
         else NetworkMgr:turnOnWifi(lista, true) end
     end }
-    o[#o + 1] = { text = "Información de la conexión", on_tap = function()
+    o[#o + 1] = { text = tr("Connection info"), on_tap = function()
         local Wifi = require("kap_wifi")
         local lineas = {
-            "Wi-Fi: " .. (encendido and "encendido" or "apagado"),
-            "Red: " .. ((red and red.ssid) or (conectado and "conectada") or "sin conexión"),
-            "Dirección IP: " .. ((conectado and Wifi.ip()) or "—"),
+            "Wi-Fi: " .. (encendido and tr("turned on") or tr("turned off")),
+            tr("Network: ") .. ((red and red.ssid) or (conectado and tr("connected")) or tr("not connected")),
+            tr("IP address: ") .. ((conectado and Wifi.ip()) or "—"),
         }
         if conectado and Device.retrieveNetworkInfo then
             local ok2, info = pcall(Device.retrieveNetworkInfo, Device)
@@ -1823,37 +2238,37 @@ function M.conectividad()
         UIManager:show(InfoMessage:new{ text = table.concat(lineas, "\n"),
             face = Font:getFace("x_smallinfofont") })
     end }
-    o[#o + 1] = { text = "Reconectar el Wi-Fi al despertar",
+    o[#o + 1] = { text = tr("Reconnect Wi-Fi on wake"),
         current = G_reader_settings:isTrue("auto_restore_wifi"),
         on_tap = function() G_reader_settings:flipNilOrFalse("auto_restore_wifi") end }
     local bt = M.dispositivoBluetooth and M.dispositivoBluetooth()
-    o[#o + 1] = { section = "BLUETOOTH · " .. (bt and ("conectado a " .. bt) or "sin aparato conectado") }
+    o[#o + 1] = { section = "BLUETOOTH · " .. (bt and T(tr("connected to %1"), bt) or tr("no device connected")) }
     -- los aparatos emparejados: tocar uno lo conecta (o lo desconecta, si es el conectado)
     local aparatos = M.bluetoothEmparejados and M.bluetoothEmparejados() or {}
     for _k, a in ipairs(aparatos) do
-        o[#o + 1] = { text = I.bluetooth .. "  " .. a.nombre .. (a.conectado and "  ·  conectado" or ""),
+        o[#o + 1] = { text = I.bluetooth .. "  " .. a.nombre .. (a.conectado and ("  ·  " .. tr("connected")) or ""),
             on_tap = function()
                 if a.conectado then M.desconectarBluetooth(a) else M.conectarBluetooth(a) end
             end }
     end
     if #aparatos == 0 then
-        o[#o + 1] = { text = "No hay aparatos emparejados", on_tap = function() end }
+        o[#o + 1] = { text = tr("No paired devices"), on_tap = function() end }
     end
-    o[#o + 1] = { text = "Emparejar un aparato nuevo", on_tap = function()
-        UIManager:show(InfoMessage:new{ text = "Para emparejar un parlante o audífonos nuevos: sal de KAP, "
-            .. "busca Bluetooth en los ajustes del Kindle y empareja el aparato. Luego aparece aquí, en "
-            .. "Conectividad, para conectarlo o desconectarlo." })
+    o[#o + 1] = { text = tr("Pair a new device"), on_tap = function()
+        UIManager:show(InfoMessage:new{ text = tr("To pair new speakers or headphones: leave KAP, find Bluetooth in the Kindle "
+            .. "settings and pair the device. Then it shows up here, in Connectivity, to connect or "
+            .. "disconnect it.") })
     end }
-    choose("Conectividad", o)
+    choose(tr("Connectivity"), o)
 end
 
 --- Conecta un aparato emparejado y espera (hasta 20 s) a que btfd lo dé por conectado.
 function M.conectarBluetooth(a)
     if not (M.bluetoothOrden and M.bluetoothOrden("Connect", a.direccion)) then
-        UIManager:show(InfoMessage:new{ text = "No se pudo pedir la conexión con «" .. a.nombre .. "».", timeout = 4 })
+        UIManager:show(InfoMessage:new{ text = T(tr("Could not request the connection to “%1”."), a.nombre), timeout = 4 })
         return
     end
-    local aviso = InfoMessage:new{ text = "Conectando con «" .. a.nombre .. "»…" }
+    local aviso = InfoMessage:new{ text = T(tr("Connecting to “%1”…"), a.nombre) }
     UIManager:show(aviso)
     local intentos = 0
     local function mirar()
@@ -1862,8 +2277,8 @@ function M.conectarBluetooth(a)
         if ahora == a.nombre or intentos >= 20 then
             UIManager:close(aviso)
             UIManager:show(InfoMessage:new{ timeout = 3, text = ahora == a.nombre
-                and ("Conectado a «" .. a.nombre .. "».")
-                or ("No se conectó «" .. a.nombre .. "». Revisa que esté encendido y cerca.") })
+                and T(tr("Connected to “%1”."), a.nombre)
+                or T(tr("“%1” did not connect. Check that it is on and nearby."), a.nombre) })
             local top = UIManager:getNthTopWidget()
             if top and top.redraw and top.textoPie then top:redraw() end -- el pie del reproductor
             return
@@ -1877,50 +2292,161 @@ end
 function M.desconectarBluetooth(a)
     local ConfirmBox = require("ui/widget/confirmbox")
     UIManager:show(ConfirmBox:new{
-        text = "¿Desconectar «" .. a.nombre .. "»?" .. (Music.playing() and "\n\nLa música se pausa." or ""),
-        ok_text = "Desconectar", cancel_text = "Cancelar",
+        text = T(tr("Disconnect “%1”?"), a.nombre) .. (Music.playing() and ("\n\n" .. tr("The music will pause.")) or ""),
+        ok_text = tr("Disconnect"), cancel_text = tr("Cancel"),
         ok_callback = function()
             if Music.playing() then Music.toggle() end
             if not (M.bluetoothOrden and M.bluetoothOrden("Disconnect", a.direccion)) then
-                UIManager:show(InfoMessage:new{ text = "No se pudo desconectar «" .. a.nombre .. "».", timeout = 4 })
+                UIManager:show(InfoMessage:new{ text = T(tr("Could not disconnect “%1”."), a.nombre), timeout = 4 })
             end
         end,
     })
 end
 
-function M.menu(player)
+---------------------------------------------------------------- «Más»: ventana flotante
+
+--- Una tarjeta flotante sobre la barra de pestañas con las opciones en píldoras, de dos en dos;
+-- «Salir de KAP» va sola, en negro. Cada píldora se ve apretada un momento, cierra la ventana y
+-- hace lo suyo; tocar fuera o ✕ la cierra. Abrir y cerrar repinta solo la zona de la tarjeta.
+local MoreSheet = InputContainer:extend{
+    name = "kap_mas",
+    modal = true,
+    options = nil,  -- { { icono, texto, acción }, … }
+    salir = nil,    -- { icono, texto, acción }: la última, a todo el ancho
+}
+
+function MoreSheet:init()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    self.dimen = Geom:new{ x = 0, y = 0, w = w, h = h }
+    self.ges_events = {
+        Tap = { GestureRange:new{ ges = "tap", range = self.dimen } },
+        Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+    }
+    self.card_w = w - 2 * u(16)
+    self.inner = self.card_w - 2 * u(20)
+    self.col = math.floor((self.inner - u(10)) / 2)
+    self:build()
+end
+
+function MoreSheet:pill(o, width, pressed, dark)
+    local color = dark and WHITE or BLACK
+    local bg = dark and (pressed and Blitbuffer.COLOR_GRAY_5 or BLACK) or (pressed and GRAY_SOFT or GRAY_LINE)
+    local label = HorizontalGroup:new{ align = "center",
+        tx(o[1], 15, { color = color }), HorizontalSpan:new{ width = u(10) },
+        tx(o[2], 14, { semi = true, color = color, max = width - u(18) - u(40) }) }
+    return FrameContainer:new{
+        background = bg, bordersize = 0, radius = u(26), padding = 0, padding_left = u(18),
+        LeftContainer:new{ dimen = Geom:new{ w = width - u(18), h = u(52) }, label },
+    }
+end
+
+function MoreSheet:build()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    self.frames = {}
+    self.close_frame = frame(CenterContainer:new{ dimen = Geom:new{ w = u(44), h = u(44) }, tx("✕", 18, { semi = true }) })
+    local body = VerticalGroup:new{ align = "left",
+        ends(tx(tr("More"), 22, { bold = true }), self.close_frame, self.inner),
+        VerticalSpan:new{ width = u(10) } }
+    local n = #self.options
+    for i = 1, n, 2 do
+        local row = HorizontalGroup:new{ align = "center" }
+        for j = i, math.min(i + 1, n) do
+            self.frames[j] = frame(self:pill(self.options[j], self.col))
+            if j > i then row[#row + 1] = HorizontalSpan:new{ width = u(10) } end
+            row[#row + 1] = self.frames[j]
+        end
+        body[#body + 1] = row
+        body[#body + 1] = VerticalSpan:new{ width = u(10) }
+    end
+    if self.salir then
+        self.salir_frame = frame(self:pill(self.salir, self.inner, false, true))
+        body[#body + 1] = self.salir_frame
+    end
+    self.card = FrameContainer:new{
+        background = WHITE, bordersize = math.max(2, u(1.5)), color = BLACK, radius = u(28),
+        padding = u(20), padding_top = u(12), width = self.card_w,
+        body,
+    }
+    -- abajo, sobre la barra de pestañas
+    local bottom = u(72) + math.max(1, u(1)) + u(12)
+    local ch = self.card:getSize().h
+    self[1] = OverlapGroup:new{ dimen = Geom:new{ w = w, h = h },
+        CenterContainer:new{ dimen = Geom:new{ w = w, h = 2 * (h - bottom) - ch }, self.card } }
+end
+
+function MoreSheet:area()
+    local d = self.card.dimen
+    return d and d.x and Geom:new{ x = d.x, y = d.y, w = d.w, h = d.h } or self.dimen
+end
+
+function MoreSheet:apretar(fr, o, width, dark)
+    fr[1] = self:pill(o, width, true, dark)
+    local d = fr.dimen
+    if d and d.x and Screen.bb then
+        fr:paintTo(Screen.bb, d.x, d.y)
+        UIManager:setDirty(nil, function() return "ui", Geom:new{ x = d.x, y = d.y, w = d.w, h = d.h } end)
+    end
+    UIManager:scheduleIn(0.15, function()
+        self:onClose()
+        o[3]()
+    end)
+end
+
+function MoreSheet:onTap(_, ges)
+    for i, fr in ipairs(self.frames) do
+        if dentro(fr, ges) then self:apretar(fr, self.options[i], self.col) return true end
+    end
+    if self.salir_frame and dentro(self.salir_frame, ges) then
+        self:apretar(self.salir_frame, self.salir, self.inner, true)
+        return true
+    end
+    if dentro(self.close_frame, ges) or not dentro(self.card, ges) then self:onClose() end
+    return true
+end
+
+function MoreSheet:onSwipe(_, ges)
+    if ges.direction == "south" then self:onClose() end
+    return true
+end
+
+function MoreSheet:onClose()
+    if self.closed then return true end
+    self.closed = true
+    UIManager:close(self, "ui", self:area())
+    return true
+end
+
+function MoreSheet:onShow()
+    UIManager:setDirty(self, function() return "ui", self:area() end)
+    return true
+end
+
+function M.menu(_desde)
     local options = {}
-    local function option(sym, t, action) options[#options + 1] = { sym .. "   " .. t, action } end
+    local function option(sym, t, action) options[#options + 1] = { sym, t, action } end
     local left = Music.sleepLeft()
-    option(I.clock, T("Temporizador · %1", left and T("%1 min", left) or "no"), M.elegirTemporizador)
-    option(I.volume, T("Volumen · %1 %", Music.volume()), M.elegirVolumen)
-    option(I["repeat"], T("Repetir · %1", REPEAT_TEXT[Music.repeatMode()]), function()
+    option(I.clock, T(tr("Sleep timer · %1"), left and T("%1 min", left) or tr("off")), M.elegirTemporizador)
+    option(I.volume, T(tr("Volume · %1 %"), Music.volume()), M.elegirVolumen)
+    option(I["repeat"], T(tr("Repeat · %1"), tr(REPEAT_TEXT[Music.repeatMode()])), function()
         local o = {}
         for _k, m in ipairs(Music.REPEAT_MODES) do
-            o[#o + 1] = { text = T("Repetir: %1", REPEAT_TEXT[m]), current = Music.repeatMode() == m,
+            o[#o + 1] = { text = T(tr("Repeat: %1"), tr(REPEAT_TEXT[m])), current = Music.repeatMode() == m,
                 on_tap = function() Music.repeatMode(m) end }
         end
-        choose("Repetir", o)
+        choose(tr("Repeat"), o)
     end)
-    option(I.shuffle, T("Aleatorio · %1", Music.shuffle() and "sí" or "no"), function()
+    option(I.shuffle, T(tr("Shuffle · %1"), Music.shuffle() and tr("on") or tr("off")), function()
         Music.shuffle(not Music.shuffle())
     end)
-    option(I.go, "Ir al minuto…", M.irAMinuto)
-    option(I.list, "Lista de canciones", function()
-        UIManager:show(Songs:new{ from_player = true })
-    end)
-    option(I.wifi, "Radio por internet", function()
-        UIManager:show(M.Radio:new{ from_player = true })
-    end)
-    option(I.upload, "Canciones por Wi-Fi", M.abrirWifi)
-    option(I.network, "Conectividad", M.conectividad)
-    option(I.folder, "Carpeta de música…", M.elegirCarpeta)
-    option(I.stop, "Detener la música", function() Music.stop() end)
-    option(I.info, "Acerca de KAP", function() UIManager:show(M.About:new{}) end)
-    option(I.exit, "Salir de KAP", function() M.salir() end)
-    local Panel = require("kap_panel")
-    local panel = Panel:new{ title = "Opciones", options = options, top = player.bar_height }
-    UIManager:show(panel, nil, nil, 0, player.bar_height)
+    option(I.go, tr("Go to minute…"), M.irAMinuto)
+    option(I.upload, tr("Songs over Wi-Fi"), M.abrirWifi)
+    option(I.network, tr("Connectivity"), M.conectividad)
+    option(I.folder, tr("Music folder…"), M.elegirCarpeta)
+    option(I.stop, tr("Stop the music"), function() Music.stop() end)
+    option(I.language, T(tr("Language · %1"), Idioma.setting() == "auto" and tr("Auto") or M.nombreIdioma(Idioma.setting())), M.elegirIdioma)
+    option(I.info, tr("About KAP"), function() UIManager:show(M.About:new{}) end)
+    UIManager:show(MoreSheet:new{ options = options,
+        salir = { I.exit, tr("Exit KAP"), function() M.salir() end } })
 end
 
 --- Abre KAP: el reproductor si hay una canción cargada (o la última que sonó); si no, la lista.

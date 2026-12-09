@@ -1,0 +1,27 @@
+# KAP suggested radio stations: name|info|url (all tested on a Kindle PW4, December 2026).
+# "## Group" starts a group. "+" before a line puts the station in the starting list
+# (emisoras.txt) of a new install. The user's own list is emisoras.txt: KAP edits it from
+# Radio → Edit, and an update never replaces it.
+# Streams must be AAC or HE-AAC (ADTS), over http or https.
+
+## Classical and jazz
++Radio Swiss Classic|SRG SSR · AAC 96 kbps|http://stream.srg-ssr.ch/m/rsc_de/aacp_96
+Radio Swiss Jazz|SRG SSR · AAC 96 kbps|http://stream.srg-ssr.ch/m/rsj/aacp_96
+SomaFM · Sonic Universe|SomaFM · AAC 128 kbps|http://ice1.somafm.com/sonicuniverse-128-aac
+
+## Pop and variety
++Radio Paradise|Radio Paradise · AAC 128 kbps|http://stream.radioparadise.com/aac-128
+Radio Swiss Pop|SRG SSR · AAC 96 kbps|http://stream.srg-ssr.ch/m/rsp/aacp_96
+SomaFM · Folk Forward|SomaFM · AAC 128 kbps|http://ice1.somafm.com/folkfwd-128-aac
+SomaFM · Bossa Beyond|SomaFM · AAC 128 kbps|http://ice1.somafm.com/bossa-128-aac
+SomaFM · Secret Agent|SomaFM · AAC 128 kbps|http://ice1.somafm.com/secretagent-128-aac
+SomaFM · Christmas Lounge|SomaFM · AAC 128 kbps|http://ice1.somafm.com/christmas-128-aac
+
+## Ambient and chill
+SomaFM · Groove Salad|SomaFM · AAC 128 kbps|http://ice1.somafm.com/groovesalad-128-aac
+SomaFM · Drone Zone|SomaFM · AAC 128 kbps|http://ice1.somafm.com/dronezone-128-aac
+SomaFM · Lush|SomaFM · AAC 128 kbps|http://ice1.somafm.com/lush-128-aac
+
+## Spanish-language
+Cadena SER|Spain · news and talk · AAC|https://playerservices.streamtheworld.com/api/livestream-redirect/CADENASERAAC.aac
+LOS40|Spain · pop · AAC|https://playerservices.streamtheworld.com/api/livestream-redirect/LOS40AAC.aac

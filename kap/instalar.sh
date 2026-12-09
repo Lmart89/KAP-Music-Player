@@ -22,10 +22,10 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 LOG="${DIR}/instalar.log"
 MODO="instalar"
 case "$1" in
-    --quitar) MODO="quitar" ;;
-    --revisar) MODO="revisar" ;;
-    "" | --instalar) ;;
-    *) echo "uso: sh $0 [--quitar | --revisar]"; exit 2 ;;
+    --remove | --quitar) MODO="quitar" ;;
+    --check | --revisar) MODO="revisar" ;;
+    "" | --install | --instalar) ;;
+    *) echo "usage: sh $0 [--remove | --check]"; exit 2 ;;
 esac
 CONF_ORIGEN="${DIR}/sistema/kapd.conf"
 CONF="/etc/upstart/kapd.conf"
@@ -34,9 +34,9 @@ AVISOS=0
 
 : >"$LOG"
 decir() { echo "$*"; echo "$*" >>"$LOG"; }
-bien() { decir "  bien:  $*"; }
-aviso() { decir "  aviso: $*"; AVISOS=$((AVISOS + 1)); }
-error() { decir "  ERROR: $*"; ERRORES=$((ERRORES + 1)); }
+bien() { decir "  ok:      $*"; }
+aviso() { decir "  warning: $*"; AVISOS=$((AVISOS + 1)); }
+error() { decir "  ERROR:   $*"; ERRORES=$((ERRORES + 1)); }
 iguales() { [ -f "$1" ] && [ -f "$2" ] && [ "$(md5sum <"$1")" = "$(md5sum <"$2")" ]; }
 
 # /etc está en la partición del sistema, que suele estar en solo lectura
@@ -71,105 +71,116 @@ detener_kapd() {
     fi
 }
 
-decir "KAP: $MODO ($(date '+%Y-%m-%d %H:%M'), carpeta $DIR)"
+case "$MODO" in quitar) NOMBRE_MODO="remove" ;; revisar) NOMBRE_MODO="check" ;; *) NOMBRE_MODO="install" ;; esac
+decir "KAP: $NOMBRE_MODO ($(date '+%Y-%m-%d %H:%M'), folder $DIR)"
 
 # ---------------------------------------------------------------------------------------------
 if [ "$MODO" = "quitar" ]; then
     detener_menu
-    if pidof kap-menu.bin >/dev/null 2>&1; then error "kap-menu sigue en marcha"
-    else bien "kap-menu detenido (los toques del menú vuelven al Kindle)"; fi
+    if pidof kap-menu.bin >/dev/null 2>&1; then error "kap-menu is still running"
+    else bien "kap-menu stopped (menu taps go back to the Kindle)"; fi
     detener_kapd
-    if pidof kapd.bin >/dev/null 2>&1; then error "kapd sigue en marcha"
-    else bien "kapd detenido (la música para)"; fi
+    if pidof kapd.bin >/dev/null 2>&1; then error "kapd is still running"
+    else bien "kapd stopped (the music stops)"; fi
     if [ -f "$CONF" ]; then
         abrir_sistema
-        rm -f "$CONF" && bien "quitado $CONF: KAP ya no arranca al encender" || error "no se pudo borrar $CONF"
+        rm -f "$CONF" && bien "removed $CONF: KAP no longer starts at power on" || error "could not delete $CONF"
         cerrar_sistema
     else
-        bien "no estaba el arranque automático"
+        bien "autostart was not installed"
     fi
-    decir "Listo. Los archivos siguen en $DIR y en /mnt/us/documents (KAP.sh y"
-    decir "KAP Installer.sh): bórralos por USB si ya no quieres KAP. La música no se toca."
+    decir "Done. The files are still in $DIR and in /mnt/us/documents (KAP.sh and"
+    decir "KAP Installer.sh): delete them over USB if you no longer want KAP. Your music is not touched."
     exit $ERRORES
 fi
 
 # ---------------------------------------------------------------------------------------------
-decir "1. El Kindle"
-[ "$(uname -m)" = "armv7l" ] && bien "procesador ARMv7" || error "procesador $(uname -m): KAP es para Kindles ARMv7 (PW4 y similares)"
+decir "1. The Kindle"
+[ "$(uname -m)" = "armv7l" ] && bien "ARMv7 processor" || error "$(uname -m) processor: KAP is for ARMv7 Kindles (PW4 and similar)"
 [ -f /etc/prettyversion.txt ] && bien "$(head -n 1 /etc/prettyversion.txt | sed 's/ (.*//')"
 for p in lipc-set-prop lipc-get-prop lipc-wait-event gst-launch-0.10 dbus-send; do
-    command -v $p >/dev/null 2>&1 || error "falta $p en el sistema"
+    command -v $p >/dev/null 2>&1 || error "$p is missing from the system"
 done
-gst-inspect-0.10 mixersink >/dev/null 2>&1 && bien "sonido: GStreamer 0.10 con mixersink (Bluetooth)" \
-    || error "no está mixersink de GStreamer: este Kindle no tiene el camino de audio que usa KAP"
+gst-inspect-0.10 mixersink >/dev/null 2>&1 && bien "sound: GStreamer 0.10 with mixersink (Bluetooth)" \
+    || error "GStreamer mixersink is missing: this Kindle lacks the audio path KAP uses"
 if command -v fbset >/dev/null 2>&1 && fbset 2>/dev/null | grep -q '"1072x1448'; then
-    bien "pantalla 1072x1448 (KAP en el menú desplegable funciona)"
+    bien "1072x1448 screen (KAP in the dropdown menu works)"
 else
-    aviso "pantalla distinta de 1072x1448: KAP en el menú desplegable solo está hecho para el PW4"
+    aviso "screen is not 1072x1448: KAP in the dropdown menu is only made for the PW4"
 fi
 if [ -f /mnt/us/koreader/reader.lua ] && [ -f /mnt/us/koreader/luajit ]; then
-    bien "KOReader en /mnt/us/koreader (para la app completa, KAP.sh)"
+    bien "KOReader in /mnt/us/koreader (for the full app, KAP.sh)"
 else
-    aviso "no está KOReader en /mnt/us/koreader: la app completa (KAP.sh) no abrirá; el menú desplegable sí"
+    aviso "KOReader is not in /mnt/us/koreader: the full app (KAP.sh) will not open; the dropdown menu will"
 fi
 
-decir "2. Los archivos de KAP"
+decir "2. KAP files"
 for f in bin/kapd bin/kap-mp3dec bin/kap-aacdec bin/kap-play.sh bin/kap-radio.sh bin/kap-menu \
-    kap.sh kap-menu.sh emisoras.txt sistema/kapd.conf app/kap_app.lua app/bsh_arranque.lua; do
-    [ -f "${DIR}/$f" ] || error "falta $DIR/$f"
+    kap.sh kap-menu.sh emisoras-sugeridas.txt sistema/kapd.conf app/kap_app.lua app/bsh_arranque.lua; do
+    [ -f "${DIR}/$f" ] || error "$DIR/$f is missing"
 done
 for f in "KAP.sh"; do
-    [ -f "/mnt/us/documents/$f" ] && bien "lanzador /mnt/us/documents/$f" || aviso "falta el lanzador /mnt/us/documents/$f (cópialo por USB)"
+    [ -f "/mnt/us/documents/$f" ] && bien "launcher /mnt/us/documents/$f" || aviso "launcher /mnt/us/documents/$f is missing (copy it over USB)"
 done
 if [ "$MODO" = "instalar" ]; then
     chmod +x "${DIR}"/bin/* "${DIR}"/*.sh 2>/dev/null
 fi
-[ -d /mnt/us/music ] || { [ "$MODO" = "instalar" ] && mkdir -p /mnt/us/music && bien "creada /mnt/us/music (pon ahí tus MP3)"; }
-[ -d /mnt/us/music ] && bien "música en /mnt/us/music ($(find /mnt/us/music -iname '*.mp3' 2>/dev/null | wc -l) MP3)"
+[ -d /mnt/us/music ] || { [ "$MODO" = "instalar" ] && mkdir -p /mnt/us/music && bien "created /mnt/us/music (put your MP3s there)"; }
+# la lista de emisoras es del usuario (la edita KAP): solo se crea si no está, con las marcadas «+»
+if [ -f "${DIR}/emisoras.txt" ]; then
+    bien "radio stations: $(grep -c '^[^#]' "${DIR}/emisoras.txt") in your list (kept)"
+elif [ "$MODO" = "instalar" ]; then
+    { echo "# KAP radio stations: name|info|url (one per line; # starts a comment)."
+      echo "# Edited by KAP (Radio → Edit). Streams must be AAC or HE-AAC, over http or https."
+      sed -n 's/^+//p' "${DIR}/emisoras-sugeridas.txt"; } >"${DIR}/emisoras.txt" \
+        && bien "radio stations: created your list ($(grep -c '^[^#]' "${DIR}/emisoras.txt") suggested ones)"
+fi
+[ -d /mnt/us/music ] && bien "music in /mnt/us/music ($(find /mnt/us/music -iname '*.mp3' 2>/dev/null | wc -l) MP3)"
 
 if [ $ERRORES -gt 0 ]; then
-    decir "No se instaló nada: hay $ERRORES error(es). Detalle en $LOG"
+    decir "Nothing was installed: $ERRORES error(s). Details in $LOG"
     exit 1
 fi
 
-decir "3. Arranque automático ($CONF)"
+decir "3. Autostart ($CONF)"
 if iguales "$CONF_ORIGEN" "$CONF"; then
-    bien "ya instalado y al día"
+    bien "already installed and up to date"
 elif [ "$MODO" = "revisar" ]; then
-    [ -f "$CONF" ] && aviso "instalado pero distinto del de $CONF_ORIGEN" || aviso "no instalado"
+    [ -f "$CONF" ] && aviso "installed but different from $CONF_ORIGEN" || aviso "not installed"
 else
     abrir_sistema
     if cp "$CONF_ORIGEN" "$CONF" && chmod 644 "$CONF" && iguales "$CONF_ORIGEN" "$CONF"; then
-        bien "instalado: kapd arrancará al encender el Kindle, y él lanzará kap-menu"
+        bien "installed: kapd will start when the Kindle powers on, and it will launch kap-menu"
     else
-        error "no se pudo copiar a $CONF"
+        error "could not copy to $CONF"
     fi
     cerrar_sistema
 fi
 
-decir "4. Servicios"
+decir "4. Services"
 KAPD_CORRE=""; MENU_CORRE=""
 pidof kapd.bin >/dev/null 2>&1 && KAPD_CORRE="si"
 [ -f /var/tmp/kap-menu.pid ] && kill -0 "$(cat /var/tmp/kap-menu.pid)" 2>/dev/null && MENU_CORRE="si"
 if [ "$MODO" = "revisar" ]; then
-    [ -n "$KAPD_CORRE" ] && bien "kapd corre" || aviso "kapd no corre"
-    [ -n "$MENU_CORRE" ] && bien "kap-menu corre" || aviso "kap-menu no corre"
-    iguales "${DIR}/bin/kapd" /var/tmp/kapd.bin || [ -z "$KAPD_CORRE" ] || aviso "kapd corre una versión anterior"
-    iguales "${DIR}/bin/kap-menu" /var/tmp/kap-menu.bin || [ -z "$MENU_CORRE" ] || aviso "kap-menu corre una versión anterior"
+    [ -n "$KAPD_CORRE" ] && bien "kapd is running" || aviso "kapd is not running"
+    [ -n "$MENU_CORRE" ] && bien "kap-menu is running" || aviso "kap-menu is not running"
+    iguales "${DIR}/bin/kapd" /var/tmp/kapd.bin || [ -z "$KAPD_CORRE" ] || aviso "kapd is running an older version"
+    iguales "${DIR}/bin/kap-menu" /var/tmp/kap-menu.bin || [ -z "$MENU_CORRE" ] || aviso "kap-menu is running an older version"
 else
     if [ -n "$MENU_CORRE" ] && ! iguales "${DIR}/bin/kap-menu" /var/tmp/kap-menu.bin; then
-        detener_menu; MENU_CORRE=""; bien "kap-menu: versión nueva, reiniciado"
+        detener_menu; MENU_CORRE=""; bien "kap-menu: new version, restarted"
     fi
     if [ -n "$KAPD_CORRE" ] && ! iguales "${DIR}/bin/kapd" /var/tmp/kapd.bin; then
-        detener_kapd; KAPD_CORRE=""; bien "kapd: versión nueva, reiniciado (en pausa)"
+        detener_kapd; KAPD_CORRE=""; bien "kapd: new version, restarted (paused)"
     fi
     if [ -z "$KAPD_CORRE" ]; then
         # lo mismo que hace el arranque: una copia en /var/tmp, en segundo plano (lanza kap-menu)
         cp "${DIR}/bin/kapd" /var/tmp/kapd.bin && chmod +x /var/tmp/kapd.bin && /var/tmp/kapd.bin -d "$DIR"
         sleep 2
-        pidof kapd.bin >/dev/null 2>&1 && bien "kapd en marcha" || error "kapd no arrancó (mira $DIR/kapd.log)"
+        # (con la app KAP abierta, ella puede haberlo lanzado antes, como «kapd»: vale si responde)
+        /var/tmp/kapd.bin -c status >/dev/null 2>&1 && bien "kapd started" || error "kapd did not start (see $DIR/kapd.log)"
     else
-        bien "kapd ya corría, al día"
+        bien "kapd was already running, up to date"
     fi
     if [ -z "$MENU_CORRE" ]; then
         # kapd lo lanza al arrancar; si kapd ya corría, hay que lanzarlo aquí (no se duplica)
@@ -177,12 +188,12 @@ else
         sleep 2
     fi
     [ -f /var/tmp/kap-menu.pid ] && kill -0 "$(cat /var/tmp/kap-menu.pid)" 2>/dev/null \
-        && bien "kap-menu en marcha (abre el menú desplegable)" || aviso "kap-menu no corre (mira /var/tmp/kap-menu.log)"
+        && bien "kap-menu started (open the dropdown menu)" || aviso "kap-menu is not running (see /var/tmp/kap-menu.log)"
 fi
 
 if [ $ERRORES -gt 0 ]; then
-    decir "Terminó con $ERRORES error(es) y $AVISOS aviso(s). Detalle en $LOG"
+    decir "Finished with $ERRORES error(s) and $AVISOS warning(s). Details in $LOG"
     exit 1
 fi
-decir "Listo ($AVISOS aviso(s)). Abre KAP desde la biblioteca o el menú desplegable."
+decir "Done ($AVISOS warning(s)). Open KAP from the library or the dropdown menu."
 exit 0

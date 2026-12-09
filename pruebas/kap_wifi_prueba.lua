@@ -107,14 +107,21 @@ local s = Wifi.nuevo{ carpeta = function() return CARPETA end, en_uso = function
 local c = peticion(s, "GET / HTTP/1.1\r\n\r\n")
 ok(c:respuesta():find("^HTTP/1.0 403") and c.cerrado, "sin código: 403 y cierra")
 c = peticion(s, "GET /entrar?pin=xxxx HTTP/1.1\r\n\r\n")
-ok(c:respuesta():find("^HTTP/1.0 403") and c:respuesta():find("Código incorrecto"), "código malo")
+ok(c:respuesta():find("^HTTP/1.0 403") and c:respuesta():find("Wrong code"), "código malo")
 c = peticion(s, "GET /entrar?pin=" .. s.pin .. " HTTP/1.1\r\n\r\n")
 ok(c:respuesta():find("^HTTP/1.0 302") and c:respuesta():find("kap=" .. s.clave, 1, true), "código bueno: cookie")
 ok(eventos[1] == "conectado:nil", "avisa la conexión")
 local COOKIE = "Cookie: kap=" .. s.clave .. "\r\n"
 
 c = peticion(s, "GET / HTTP/1.1\r\n" .. COOKIE .. "\r\n")
-ok(c:respuesta():find("^HTTP/1.0 200") and c:respuesta():find("Subir canciones", 1, true), "la página")
+local pagina = c:respuesta()
+ok(pagina:find("^HTTP/1.0 200") and pagina:find("Upload songs", 1, true), "la página")
+ok(pagina:find('const L={', 1, true) and pagina:find('"selDups":"Select duplicates"', 1, true)
+    and not pagina:find("%%L%%", 1, true), "la página: textos del script")
+-- los textos de la página, en español
+local tr_es = dofile("pw4/kap/app/kap_es.lua")
+ok(tr_es["Upload songs (MP3)"] == "Subir canciones (MP3)" and tr_es["Select duplicates"] == "Seleccionar duplicados"
+    and tr_es["Wrong code"] == "Código incorrecto", "textos de la página en español")
 c = peticion(s, "GET /lista HTTP/1.1\r\n" .. COOKIE .. "\r\n")
 local j = c:respuesta()
 ok(j:find('"n":"A.mp3"', 1, true) and j:find('"n":"B.mp3"', 1, true) and not j:find("nota.txt", 1, true), "lista solo MP3: " .. j)

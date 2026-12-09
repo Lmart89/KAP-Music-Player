@@ -61,6 +61,12 @@ probar "radio: emisora 2 en vivo" '[ "$(campo mode)" = radio ] && [ "$(campo sta
 probar "radio: dice el nombre de la emisora" '[ "$(campo station_name)" = "Emisora B" ]'
 c next >/dev/null; sleep 1
 probar "siguiente emisora da la vuelta a la 1" '[ "$(campo station)" = 1 ]'
+printf 'Emisora C|info C|http://c\nEmisora A|info A|http://a\n' >"$D/emisoras.txt"; c stations >/dev/null
+probar "stations: la emisora sigue con su nuevo índice" '[ "$(campo station)" = 2 ] && [ "$(campo station_name)" = "Emisora A" ] && [ "$(campo mode)" = radio ]'
+printf 'Emisora C|info C|http://c\n' >"$D/emisoras.txt"; c stations >/dev/null
+probar "stations: si la quitan, se detiene" '[ -z "$(campo station)" ] && [ "$(campo state)" = stopped ]'
+printf '# prueba\nEmisora A|info A|http://a\nEmisora B|info B|http://b\n' >"$D/emisoras.txt"; c stations >/dev/null
+c station 1 >/dev/null; sleep 1
 c play 0 "$D/music/01 Uno.mp3" >/dev/null
 probar "una canción quita la radio" '[ "$(campo mode)" = file ] && [ -z "$(campo station)" ]'
 c sleep 5 >/dev/null

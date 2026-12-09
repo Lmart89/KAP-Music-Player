@@ -5,7 +5,7 @@
 El zip tiene lo que se copia al Kindle por USB, con la misma estructura que su unidad:
     kap/          → /mnt/us/kap        (programas, app, emisoras, instalar.sh, sistema/kapd.conf)
     documents/    → /mnt/us/documents  (KAP.sh, KAP Installer.sh)
-    INSTALAR.md   las instrucciones
+    INSTALAR.md   las instrucciones (INSTALL.md en inglés)
 Antes, compilar lo que haya cambiado (ver INSTALAR.md, «Compilar desde el código»).
 """
 import datetime
@@ -19,9 +19,11 @@ LANZADORES = ["KAP.sh", "KAP Installer.sh"]
 # lo que no puede faltar (si falta, el paquete no se arma)
 NECESARIOS = ["bin/kapd", "bin/kap-menu", "bin/kap-mp3dec", "bin/kap-aacdec",
               "bin/kap-play.sh", "bin/kap-radio.sh", "kap.sh", "kap-menu.sh",
-              "instalar.sh", "emisoras.txt", "sistema/kapd.conf", "app/kap_app.lua", "app/bsh_arranque.lua"]
+              "instalar.sh", "emisoras-sugeridas.txt", "sistema/kapd.conf", "app/kap_app.lua", "app/bsh_arranque.lua"]
 # lo que se genera en el Kindle y no debe viajar
 IGNORAR = (".log", ".estado", ".old", ".anterior", ".pyc")
+# lo del usuario en el Kindle: su lista de emisoras y su idioma (una actualización no los pisa)
+DEL_USUARIO = {"kap/emisoras.txt", "kap/lang"}
 
 
 def main():
@@ -40,6 +42,8 @@ def main():
                     continue
                 ruta = os.path.join(raiz, a)
                 rel = os.path.relpath(ruta, AQUI).replace(os.sep, "/")
+                if rel in DEL_USUARIO:
+                    continue
                 info = zipfile.ZipInfo.from_file(ruta, rel)
                 # ejecutables: los programas y los .sh (por si se descomprime en Linux)
                 if rel.startswith("kap/bin/") or rel.endswith(".sh"):
@@ -55,6 +59,7 @@ def main():
                 datos = f.read()
             lista.append(("documents/" + a, len(datos), hashlib.md5(datos).hexdigest()))
         z.write(os.path.join(AQUI, "INSTALAR.md"), "INSTALAR.md")
+        z.write(os.path.join(AQUI, "INSTALL.md"), "INSTALL.md")
         # para comprobar en el Kindle: cd /mnt/us && md5sum -c MD5SUMS (las rutas son las del zip)
         z.writestr("MD5SUMS", "".join("%s  %s\n" % (m, r) for r, _, m in lista))
     for r, n, _ in lista:

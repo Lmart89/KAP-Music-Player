@@ -65,8 +65,13 @@ done
 
 if [ -z "${KOREADER_DIR}" ]; then
     echo "$(date) arranque: no se encontró KOReader" >>"${ARRANQUE_LOG}"
-    avisar "KAP necesita KOReader." "No se encontró en /mnt/us/koreader." \
-        "Instala KOReader para Kindle y vuelve" "a abrir KAP."
+    if grep -q "^LANG=es" /var/local/system/locale 2>/dev/null; then
+        avisar "KAP necesita KOReader." "No se encontro en /mnt/us/koreader." \
+            "Instala KOReader para Kindle y vuelve" "a abrir KAP."
+    else
+        avisar "KAP needs KOReader." "It was not found in /mnt/us/koreader." \
+            "Install KOReader for Kindle and" "open KAP again."
+    fi
     rm -f /var/tmp/kap.sh
     exit 1
 fi

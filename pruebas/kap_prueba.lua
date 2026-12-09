@@ -82,6 +82,33 @@ local st_l = Mu.stations()
 ok(#st_l == 2 and st_l[2].name == "Emisora B" and st_l[2].url == "http://b", "emisoras de emisoras.txt")
 kapd.station, kapd.path, kapd.mode, kapd.state = "2", nil, "radio", "connecting" reloj_t = 2
 ok(select(2, Mu.station()) == 2 and Mu.playing() and Mu.badge(), "radio en kapd: conectando cuenta como sonando")
+
+-- editar la lista de emisoras (el archivo simulado)
+local archivo_emisoras = "# emisoras\nEmisora A|info A|http://a\nEmisora B|info B|http://b\n"
+Mu.sistema.leerEmisoras = function(nombre)
+    if nombre == "emisoras-sugeridas.txt" then
+        return "# sugeridas\n## Grupo 1\n+Emisora A|info A|http://a\nEmisora C|info C|http://c\n\n## Grupo 2\nEmisora D|x · AAC|https://d\n"
+    end
+    return archivo_emisoras
+end
+Mu.sistema.escribirEmisoras = function(t) archivo_emisoras = t return true end
+Mu._stations = nil
+local sug = Mu.suggested()
+ok(#sug == 2 and sug[1].group == "Grupo 1" and #sug[1].stations == 2 and sug[1].stations[1].name == "Emisora A"
+    and sug[2].stations[1].url == "https://d", "sugeridas por grupos (el + no queda en el nombre)")
+enviadas = {}
+ok(Mu.addStation(sug[1].stations[2]) and #Mu.stations() == 3 and Mu.stations()[3].name == "Emisora C", "añade una sugerida al final")
+ok(enviada("stations"), "y se lo dice a kapd")
+ok(Mu.addStation(sug[1].stations[2]) and #Mu.stations() == 3, "no la repite")
+ok(Mu.addStation({ name = "Mía | rara", info = "Tu emisora · AAC", url = "http://mia\n" }) and Mu.stationIndex("http://mia ") == 4,
+    "una propia: sin | ni saltos de línea que rompan el archivo")
+ok(Mu.removeStation("http://a") and #Mu.stations() == 3 and Mu.stations()[1].name == "Emisora B", "quita una")
+ok(archivo_emisoras:find("^# KAP radio stations") and not archivo_emisoras:find("http://a|", 1, true), "el archivo queda con su cabecera")
+Mu.saveStations({})
+ok(#Mu.stations() == 0, "lista vacía: vacía (no vuelven las de fábrica)")
+archivo_emisoras = nil Mu._stations = nil
+ok(#Mu.stations() == 2 and Mu.stations()[1].name == "Radio Swiss Classic", "sin archivo: las de fábrica")
+archivo_emisoras = "# emisoras\nEmisora A|info A|http://a\nEmisora B|info B|http://b\n" Mu._stations = nil
 local avisos = {}
 local escucha = function(c) avisos[#avisos + 1] = c end
 Mu.listen(escucha)

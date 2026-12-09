@@ -92,12 +92,21 @@ Music.sistema = {
         if ok and t and t.now then return t.to_s(t.now()) end
         return os.clock()
     end,
-    leerEmisoras = function()
-        local f = io.open(DIR .. "/emisoras.txt")
+    leerEmisoras = function(nombre)
+        local f = io.open(DIR .. "/" .. (nombre or "emisoras.txt"))
         if not f then return nil end
         local t = f:read("*a")
         f:close()
         return t
+    end,
+    --- Escribe emisoras.txt de una vez (a un temporal y luego rename: nunca queda a medias).
+    escribirEmisoras = function(texto)
+        local tmp = DIR .. "/emisoras.txt.tmp"
+        local f = io.open(tmp, "w")
+        if not f then return false end
+        local ok = f:write(texto)
+        f:close()
+        return ok and os.rename(tmp, DIR .. "/emisoras.txt") or false
     end,
 }
 
@@ -171,13 +180,13 @@ local function startHeartbeat(s)
 end
 
 --- Sin un aparato Bluetooth conectado kapd no suena (el Kindle no tiene parlante): lo dice «bt 0».
-Music.AVISO_BT = "Conecta auriculares Bluetooth para reproducir música."
+Music.AVISO_BT = "Connect Bluetooth headphones to play music." -- (kapd los manda en inglés)
 function Music.sinBluetooth() return estado().bt == "0" end
 
 function Music.avisarBluetooth()
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
-    UIManager:show(InfoMessage:new{ text = "\u{F293}  " .. (estado().error or Music.AVISO_BT), timeout = 4 })
+    UIManager:show(InfoMessage:new{ text = "\u{F293}  " .. require("kap_idioma").tr(estado().error or Music.AVISO_BT), timeout = 4 })
 end
 
 -- las órdenes que piden sonido: si kapd no suena por falta de Bluetooth, se avisa
@@ -318,27 +327,86 @@ end
 
 ---------------------------------------------------------------- radio por internet
 
--- Si falta emisoras.txt: las de Bible Study Hub for K3 (probadas).
+-- Si falta emisoras.txt: las marcadas «+» en emisoras-sugeridas.txt (probadas en el PW4).
 Music.STATIONS = {
-    { name = "BBN Radio Español", info = "Bible Broadcasting Network · HE-AAC 64 kbps",
-      url = "http://streams.radiomast.io/475ebed1-595e-4717-b888-64fe8fc6b09f" },
-    { name = "BBN Radio English", info = "Bible Broadcasting Network · HE-AAC 64 kbps",
-      url = "http://streams.radiomast.io/844b0a81-f4b9-485e-adaa-aab8d3ea9f7f" },
-    { name = "Abiding Radio · Instrumental", info = "AAC 128 kbps", url = "http://streams.abidingradio.com:7800/instrumental" },
+    { name = "Radio Swiss Classic", info = "SRG SSR · AAC 96 kbps", url = "http://stream.srg-ssr.ch/m/rsc_de/aacp_96" },
+    { name = "Radio Paradise", info = "Radio Paradise · AAC 128 kbps", url = "http://stream.radioparadise.com/aac-128" },
 }
 
 function Music.stations()
     if Music._stations then return Music._stations end
     local l = {}
-    for linea in (Music.sistema.leerEmisoras() or ""):gmatch("[^\r\n]+") do
+    local texto = Music.sistema.leerEmisoras()
+    for linea in (texto or ""):gmatch("[^\r\n]+") do
         if linea:sub(1, 1) ~= "#" then
             local nombre, info, url = linea:match("^([^|]+)|([^|]*)|(.+)$")
             if nombre then l[#l + 1] = { name = nombre, info = info, url = url, codec = "aac" } end
         end
     end
-    if #l == 0 then l = Music.STATIONS end
+    if not texto then l = Music.STATIONS end -- (sin el archivo; vacío es vacío: el usuario las quitó)
     Music._stations = l
     return l
+end
+
+--- Las emisoras sugeridas (emisoras-sugeridas.txt): { {group = "Christian", stations = {…}}, … }.
+function Music.suggested()
+    local grupos, actual = {}, nil
+    for linea in (Music.sistema.leerEmisoras("emisoras-sugeridas.txt") or ""):gmatch("[^\r\n]+") do
+        local g = linea:match("^##%s*(.-)%s*$")
+        if g then
+            actual = { group = g, stations = {} }
+            grupos[#grupos + 1] = actual
+        elseif linea:sub(1, 1) ~= "#" then
+            local nombre, info, url = linea:gsub("^%+", ""):match("^([^|]+)|([^|]*)|(.+)$")
+            if nombre then
+                if not actual then
+                    actual = { group = "", stations = {} }
+                    grupos[#grupos + 1] = actual
+                end
+                actual.stations[#actual.stations + 1] = { name = nombre, info = info, url = url, codec = "aac" }
+            end
+        end
+    end
+    return grupos
+end
+
+--- ¿Está esta URL en la lista del usuario? Su índice, o nil.
+function Music.stationIndex(url)
+    for i, s in ipairs(Music.stations()) do
+        if s.url == url then return i end
+    end
+end
+
+local CABECERA_EMISORAS = "# KAP radio stations: name|info|url (one per line; # starts a comment).\n"
+    .. "# Edited by KAP (Radio → Edit). Streams must be AAC or HE-AAC, over http or https.\n"
+
+--- Guarda la lista del usuario y se lo dice a kapd (la emisora que suena sigue, si sigue en la lista).
+function Music.saveStations(lista)
+    local t = { CABECERA_EMISORAS }
+    for _k, st in ipairs(lista) do
+        local limpio = function(v) return (tostring(v or ""):gsub("[|\r\n]", " ")) end
+        t[#t + 1] = limpio(st.name) .. "|" .. limpio(st.info) .. "|" .. limpio(st.url) .. "\n"
+    end
+    if not Music.sistema.escribirEmisoras(table.concat(t)) then return false end
+    Music._stations = nil
+    orden("stations", "stations")
+    return true
+end
+
+function Music.addStation(st)
+    if Music.stationIndex(st.url) then return true end
+    local l = {}
+    for _k, s in ipairs(Music.stations()) do l[#l + 1] = s end
+    l[#l + 1] = st
+    return Music.saveStations(l)
+end
+
+function Music.removeStation(url)
+    local l = {}
+    for _k, s in ipairs(Music.stations()) do
+        if s.url ~= url then l[#l + 1] = s end
+    end
+    return Music.saveStations(l)
 end
 
 --- La emisora puesta y su índice en Music.stations(), o nil.
@@ -517,7 +585,7 @@ function Music.announce()
     local c = Music.current()
     if not c or not Music.playing() then return end
     local InfoMessage = require("ui/widget/infomessage")
-    UIManager:show(InfoMessage:new{ text = "\u{F001}  " .. T("Sonando: %1", c.title), timeout = 3 })
+    UIManager:show(InfoMessage:new{ text = "\u{F001}  " .. T(require("kap_idioma").tr("Playing: %1"), c.title), timeout = 3 })
 end
 
 return Music

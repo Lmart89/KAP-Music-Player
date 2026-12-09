@@ -14,6 +14,7 @@
  *   status | toggle | pause | next | prev | stop | refresh | quit
  *   play <seg> <ruta> | seek <seg> | move <±seg> | vol <0-100> | repeat all|one|off
  *   shuffle 0|1 | folder <ruta> | station <n> | sleep <min> | last <seg> <ruta>
+ *   stations (vuelve a leer emisoras.txt; la emisora puesta sigue, o se detiene si ya no está)
  *
  * Con la pantalla apagada sigue sonando (aplaza la suspensión de powerd mientras suena), y
  * obedece los botones de los auriculares o el parlante Bluetooth (eventos BTavrcpCommand de btfd).
@@ -93,7 +94,8 @@ static size_t elen;
  * parlante: sin un aparato Bluetooth conectado no se lanza nada y se avisa (bt 0 en el estado). */
 static int bt = 2;      /* el último BTstate conocido */
 static int aviso_bt;    /* error_txt es el aviso de conectar el Bluetooth */
-#define AVISO_BT "Conecta auriculares Bluetooth para reproducir música."
+/* los avisos van en inglés: la app y kap-menu los traducen si KAP está en español */
+#define AVISO_BT "Connect Bluetooth headphones to play music."
 
 /* el decodificador, para saber si el sonido avanza (sin salida Bluetooth se queda bloqueado) */
 static pid_t dec_pid;
@@ -451,7 +453,7 @@ static int reproducir(int i, long desde_s) {
     if (!leer_info(canc[i].ruta)) {
         estado = DETENIDO;
         copiar(estado_txt, sizeof estado_txt, "error");
-        copiar(error_txt, sizeof error_txt, "No se pudo leer el MP3.");
+        copiar(error_txt, sizeof error_txt, "Could not read the MP3.");
         registro("no se pudo leer %s", canc[i].ruta);
         despierto(0); /* que el Kindle no crea que algo sigue sonando */
         cambios++;
@@ -468,7 +470,7 @@ static int reproducir(int i, long desde_s) {
     } else if (!r) {
         estado = DETENIDO;
         copiar(estado_txt, sizeof estado_txt, "error");
-        copiar(error_txt, sizeof error_txt, "No se pudo lanzar el reproductor.");
+        copiar(error_txt, sizeof error_txt, "Could not start the player.");
     } else {
         copiar(estado_txt, sizeof estado_txt, "playing");
     }
@@ -496,7 +498,7 @@ static void poner_emisora(int i) {
     else if (r == 0) {
         estado = DETENIDO;
         copiar(estado_txt, sizeof estado_txt, "error");
-        copiar(error_txt, sizeof error_txt, "No se pudo lanzar la radio.");
+        copiar(error_txt, sizeof error_txt, "Could not start the radio.");
     }
     registro("emisora %s", emis[i].nombre);
     cambios++;
@@ -889,7 +891,7 @@ static void latido(void) {
         if (radio) {
             estado = DETENIDO;
             copiar(estado_txt, sizeof estado_txt, "error");
-            copiar(error_txt, sizeof error_txt, "No se pudo conectar con la emisora.");
+            copiar(error_txt, sizeof error_txt, "Could not connect to the station.");
             despierto(0);
             registro("la radio se rindió");
             cambios++;
@@ -1026,7 +1028,7 @@ static void ejecutar(char *l, Buf *o) {
             int i = buscar(ruta);
             if (i < 0) { escanear(); i = buscar(ruta); }
             if (i >= 0) reproducir(i, desde);
-            else put(o, "error no está en la carpeta\n");
+            else put(o, "error not in the folder\n");
         }
     } else if (!strcmp(l, "last")) {
         /* la interfaz pasa sus ajustes viejos la primera vez: no suena */
@@ -1035,6 +1037,17 @@ static void ejecutar(char *l, Buf *o) {
         nuevo = 0;
         guardar_estado();
         if (actual < 0 && !radio) cargar_ultima();
+    } else if (!strcmp(l, "stations")) {
+        /* la app cambió emisoras.txt: la emisora puesta sigue sonando con su nuevo índice */
+        char url[1024] = "";
+        if (emisora >= 0) copiar(url, sizeof url, emis[emisora].url);
+        int antes = emisora;
+        cargar_emisoras();
+        emisora = -1;
+        for (int i = 0; *url && i < nemis; i++)
+            if (!strcmp(emis[i].url, url)) { emisora = i; break; }
+        if (antes >= 0 && emisora < 0) detener();
+        cambios++;
     } else if (!strcmp(l, "station")) {
         cargar_emisoras();
         poner_emisora(atoi(arg) - 1);
@@ -1045,7 +1058,7 @@ static void ejecutar(char *l, Buf *o) {
     } else if (!strcmp(l, "quit")) {
         salir = 1;
     } else {
-        put(o, "error orden desconocida\n");
+        put(o, "error unknown command\n");
         return;
     }
     put(o, "ok\n");

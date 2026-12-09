@@ -47,6 +47,49 @@
 #define REGISTRO "/var/log/messages"
 #define KAPD "/mnt/us/kap/bin/kapd"
 #define KAP_DIR "/mnt/us/kap"
+
+/* Idioma. es_kindle: el del Kindle (/var/local/system/locale), para las etiquetas de los 5 iconos,
+   que copian las del Kindle. es_kap: el de KAP (KAP_DIR/lang: «en», «es» o «auto» = el del
+   Kindle), para lo nuestro. Se leen cada vez que se abre el menú. */
+static int es_kindle, es_kap;
+
+static void leer_idioma(void) {
+    char l[96];
+    es_kindle = 0;
+    FILE *f = fopen("/var/local/system/locale", "r");
+    if (f) {
+        while (fgets(l, sizeof l, f))
+            if (!strncmp(l, "LANG=", 5)) es_kindle = !strncmp(l + 5, "es", 2);
+        fclose(f);
+    }
+    es_kap = es_kindle;
+    f = fopen(KAP_DIR "/lang", "r");
+    if (f) {
+        if (fgets(l, sizeof l, f)) {
+            if (!strncmp(l, "es", 2)) es_kap = 1;
+            else if (!strncmp(l, "en", 2)) es_kap = 0;
+        }
+        fclose(f);
+    }
+}
+
+#define K(en, es) (es_kap ? (es) : (en))
+#define KK(en, es) (es_kindle ? (es) : (en))
+
+/* Los avisos de kapd llegan en inglés; en español se traducen aquí. */
+static const char *aviso_kapd(const char *v) {
+    static const char *tabla[][2] = {
+        { "Connect Bluetooth headphones to play music.", "Conecta auriculares Bluetooth para reproducir música." },
+        { "Could not read the MP3.", "No se pudo leer el MP3." },
+        { "Could not start the player.", "No se pudo lanzar el reproductor." },
+        { "Could not start the radio.", "No se pudo lanzar la radio." },
+        { "Could not connect to the station.", "No se pudo conectar con la emisora." },
+    };
+    if (!es_kap) return v;
+    for (size_t i = 0; i < sizeof tabla / sizeof tabla[0]; i++)
+        if (!strcmp(v, tabla[i][0])) return tabla[i][1];
+    return v;
+}
 #define SOCK "/var/tmp/kapd.sock"
 
 /* ================================================================== */
@@ -391,12 +434,12 @@ static void orden(const char *o) {
 }
 
 static void nombre_cancion(const Estado *e, char *out, size_t tam) {
-    if (!e->ok) { snprintf(out, tam, "Toca reproducir para empezar"); return; }
+    if (!e->ok) { snprintf(out, tam, "%s", K("Tap play to start", "Toca reproducir para empezar")); return; }
     if (!strcmp(e->mode, "radio")) {
-        snprintf(out, tam, "%s", *e->station_name ? e->station_name : "Radio por internet");
+        snprintf(out, tam, "%s", *e->station_name ? e->station_name : K("Internet radio", "Radio por internet"));
         return;
     }
-    if (!*e->path) { snprintf(out, tam, "Nada sonando"); return; }
+    if (!*e->path) { snprintf(out, tam, "%s", K("Nothing playing", "Nada sonando")); return; }
     const char *b = strrchr(e->path, '/');
     snprintf(out, tam, "%s", b ? b + 1 : e->path);
     size_t n = strlen(out);
@@ -571,11 +614,12 @@ static void icono(int i, int cx, int cy, int activo) {
 static void dibujar_iconos(const Iconos *s) {
     rect(0, ZY0, AN, Y_SEP - ZY0, FONDO);
     const char *etq[5];
-    etq[0] = s->avion ? "Activado" : "Desactivado";
-    etq[1] = s->bt >= 2 && *s->bt_nombre ? s->bt_nombre : s->bt ? "Activado" : "Bluetooth";
-    etq[2] = "Modo oscuro";
-    etq[3] = "Sincronizar";
-    etq[4] = "Configuración";
+    /* (las de inglés no se han visto en un Kindle en inglés: son las de su menú, de memoria) */
+    etq[0] = s->avion ? KK("On", "Activado") : KK("Off", "Desactivado");
+    etq[1] = s->bt >= 2 && *s->bt_nombre ? s->bt_nombre : s->bt ? KK("On", "Activado") : "Bluetooth";
+    etq[2] = KK("Dark Mode", "Modo oscuro");
+    etq[3] = KK("Sync", "Sincronizar");
+    etq[4] = KK("All Settings", "Configuración");
     int activo[5] = { s->avion, s->bt > 0, s->noche, 0, 0 };
     for (int i = 0; i < 5; i++) {
         int cx = cx_icono(i);
@@ -595,7 +639,7 @@ static void zona_linea1(const Estado *e) {
     int x = MX + texto(MX, Y_L1, LN, "KAP", TINTA, 0);
     x += texto(x, Y_L1, LT, "  •  ", TINTA, 0);
     char cuenta[32] = "";
-    if (e->ok && !strcmp(e->mode, "radio")) snprintf(cuenta, sizeof cuenta, "Radio");
+    if (e->ok && !strcmp(e->mode, "radio")) snprintf(cuenta, sizeof cuenta, "%s", "Radio");
     else if (e->ok && e->count > 0 && *e->path) snprintf(cuenta, sizeof cuenta, "%d / %d", e->index, e->count);
     int wc = ancho(LC, cuenta);
     if (*cuenta) texto(MD - wc, Y_L1 + (LT->h - LC->h) / 2 + 2, LC, cuenta, GRIS_TXT, 0);
@@ -611,13 +655,13 @@ static void zona_progreso(const Estado *e) {
     rect(MX - 4, y, MD - MX + 8, h, FONDO);
     if (e->ok && e->sin_bt && !sonando(e)) {
         /* sin Bluetooth no suena nada (el Kindle no tiene parlante): el aviso va en lugar del progreso */
-        const char *v = *e->error ? e->error : "Conecta auriculares Bluetooth para reproducir música.";
+        const char *v = aviso_kapd(*e->error ? e->error : "Connect Bluetooth headphones to play music.");
         int w = ancho(LC, v);
         if (w > MD - MX) w = MD - MX;
         texto(MX + (MD - MX - w) / 2, Y_PROG - LC->h / 2, LC, v, TINTA, MD - MX);
     } else if (e->ok && !strcmp(e->mode, "radio")) {
         if (!strcmp(e->state, "playing") || !strcmp(e->state, "connecting")) {
-            const char *v = !strcmp(e->state, "playing") ? "EN VIVO" : "Conectando…";
+            const char *v = !strcmp(e->state, "playing") ? K("LIVE", "EN VIVO") : K("Connecting…", "Conectando…");
             int pw = ancho(LC, v) + 40, ph = LC->h + 6;
             pildora(MX, Y_PROG - ph / 2, pw, ph, TINTA);
             texto(MX + 20, Y_PROG - LC->h / 2, LC, v, FONDO, 0);
@@ -961,6 +1005,7 @@ static void sesion(long t_aviso) {
     Iconos ico = ico_guardado, ico2;
     for (int k = 0; k < 8 && !menu_presente(); k++) usleep(75000); /* puede estar dibujándose */
     if (!menu_presente()) { registrar("aviso de menú abierto, pero no está en pantalla"); return; }
+    leer_idioma();
     leer_estado(&e);
     componer(&e, &ico);
     long t_pintado = ahora_ms();
@@ -1071,6 +1116,8 @@ int main(int argc, char **argv) {
         fclose(f);
         Estado e;
         Iconos ico;
+        leer_idioma();
+        if (getenv("KAPMENU_IDIOMA")) es_kap = es_kindle = !strcmp(getenv("KAPMENU_IDIOMA"), "es");
         leer_estado(&e);
         leer_iconos(&ico);
         componer(&e, &ico);
