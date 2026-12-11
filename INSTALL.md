@@ -129,6 +129,13 @@ The files stay: delete the `kap` folder over USB and, in `documents`, `KAP.sh` a
   The 5 icons work as always. Swipe up or tap the arrow to close the menu.
 - **KAP** (library): the full app, with the tabs *Playing*, *Songs*, *Radio* and *More*.
   "Exit KAP" does not stop the music.
+- **Songs tab:** *All songs* (the `music` folder and its subfolders), *Albums* (each folder with
+  MP3 files) and *Playlists*. Tapping a song plays it within that view; *Play* and *Shuffle* play
+  the whole view. In a playlist, *Edit* adds songs (*Add songs*), moves them (↑ ↓), removes them
+  (✕), renames or deletes the playlist. Hold a song or an album to add it to a playlist.
+- **Album covers:** *More → Album covers* shows the cover in the player and the albums as
+  thumbnails. KAP reads the picture inside the MP3 (ID3) or a `cover.jpg`, `folder.jpg` or
+  `front.jpg` (or `.png`) in the album's folder, and keeps a small copy in `kap/cache/portadas`.
 - **Radio stations:** in the Radio tab, **Edit** lists your stations (tap one to play it, *Remove*
   to take it out), the suggested ones by group (*+ Add*), and *Add your own station…* (a name and
   the address of an AAC or HE-AAC stream; KAP plays it right away to test it).
@@ -149,6 +156,8 @@ The files stay: delete the `kap` folder over USB and, in `documents`, `KAP.sh` a
 | `/mnt/us/kap/emisoras.txt` | Your radio stations (`name|description|url`), edited from Radio → Edit; kept when updating. |
 | `/mnt/us/kap/emisoras-sugeridas.txt` | The suggested stations (tested on the PW4). |
 | `/mnt/us/kap/lang` | KAP's language: `auto`, `en` or `es` (kept when updating). |
+| `/mnt/us/kap/listas/` | Your playlists (`.m3u`, one song per line, relative to the music folder); kept when updating. |
+| `/mnt/us/kap/cache/portadas/` | Album covers already prepared (can be deleted; KAP makes them again). |
 | `/mnt/us/kap/settings.reader.lua` | Settings of the full app. |
 | `/mnt/us/kap/kapd.log` | kapd's log (cleared when it passes 200 KB). |
 | `/var/tmp/kap-menu.log` | kap-menu's log (in memory: lost on restart). |
@@ -200,6 +209,7 @@ Everything is built static (musl): it doesn't depend on the Kindle's libraries.
 ```
 luajit pruebas/kap_prueba.lua        (on the PC)
 luajit pruebas/kap_wifi_prueba.lua   (on the PC)
+BSH_DIR=<empty temp folder> luajit pruebas/kap_listas_prueba.lua   (on the PC)
 ```
 
 kapd is tested **on the Kindle**, without sound and without touching the running KAP (fake

@@ -134,6 +134,14 @@ archivos quedan: borrar por USB la carpeta `kap` y, en `documents`, `KAP.sh` y
   cierra el menú.
 - **KAP** (biblioteca): la app completa, con las pestañas *Sonando*, *Canciones*, *Radio* y *Más*.
   «Salir de KAP» no corta la música.
+- **Pestaña Canciones:** *Todas* (la carpeta `music` y sus subcarpetas), *Álbumes* (cada carpeta
+  con MP3) y *Listas*. Tocar una canción la pone dentro de esa vista; *Reproducir* y *Aleatorio*
+  ponen la vista entera. En una lista, *Editar* añade canciones (*Añadir canciones*), las mueve
+  (↑ ↓), las quita (✕), renombra o elimina la lista. Mantener el dedo sobre una canción o un álbum
+  lo añade a una lista.
+- **Portadas:** *Más → Portadas* muestra la portada en el reproductor y los álbumes en miniaturas.
+  KAP lee la imagen que trae el MP3 (ID3) o un `cover.jpg`, `folder.jpg` o `front.jpg` (o `.png`)
+  en la carpeta del álbum, y guarda una copia pequeña en `kap/cache/portadas`.
 - **Emisoras:** en la pestaña Radio, **Editar** muestra tus emisoras (tocar una la pone; *Quitar*
   la saca), las sugeridas por grupos (*+ Añadir*) y *Añadir tu propia emisora…* (un nombre y la
   dirección de una transmisión AAC o HE-AAC; KAP la pone enseguida para probarla).
@@ -154,6 +162,8 @@ archivos quedan: borrar por USB la carpeta `kap` y, en `documents`, `KAP.sh` y
 | `/mnt/us/kap/emisoras.txt` | Tus emisoras (`nombre|descripción|url`); se editan en Radio → Editar y se conservan al actualizar. |
 | `/mnt/us/kap/emisoras-sugeridas.txt` | Las emisoras sugeridas (probadas en el PW4). |
 | `/mnt/us/kap/lang` | Idioma de KAP: `auto`, `en` o `es` (se conserva al actualizar). |
+| `/mnt/us/kap/listas/` | Tus listas de reproducción (`.m3u`, una canción por línea, relativa a la carpeta de música); se conservan al actualizar. |
+| `/mnt/us/kap/cache/portadas/` | Portadas ya preparadas (se pueden borrar; KAP las vuelve a hacer). |
 | `/mnt/us/kap/settings.reader.lua` | Ajustes de la app completa. |
 | `/mnt/us/kap/kapd.log` | Registro de kapd (se vacía al pasar de 200 KB). |
 | `/var/tmp/kap-menu.log` | Registro de kap-menu (en memoria: se pierde al reiniciar). |
@@ -205,6 +215,7 @@ y **LuaJIT** para las pruebas. Todo sale estático
 ```
 luajit pruebas/kap_prueba.lua        (en el PC)
 luajit pruebas/kap_wifi_prueba.lua   (en el PC)
+BSH_DIR=<carpeta temporal vacía> luajit pruebas/kap_listas_prueba.lua   (en el PC)
 ```
 
 kapd se prueba **en el Kindle**, sin sonido y sin tocar la KAP que esté en marcha (decodificadores

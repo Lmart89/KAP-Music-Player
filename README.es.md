@@ -26,6 +26,15 @@ Kindle, o se elige en *Más → Idioma*).
 - **La app KAP:** pestañas *Sonando*, *Canciones*, *Radio* y *Más*: biblioteca de música,
   reproductor, aleatorio y repetir, temporizador, subir canciones por Wi-Fi desde el teléfono o el
   PC y cambiar de aparato Bluetooth.
+- **Escucha a tu manera:** toda tu música, un **álbum** (cada carpeta con MP3 dentro de `music`) o
+  una **lista de reproducción**. La pestaña *Canciones* muestra *Todas*, *Álbumes* y *Listas*; al
+  tocar una canción, la música sigue dentro de esa vista.
+- **Listas de reproducción:** créalas, renómbralas y elimínalas; *Editar* añade canciones, las sube
+  o baja y las quita. Mantén el dedo sobre una canción o un álbum para añadirlo a una lista. Tus
+  listas se conservan al actualizar KAP.
+- **Portadas** (se activan en *Más → Portadas*): el reproductor muestra la portada de la canción y
+  los álbumes se ven en una cuadrícula de miniaturas. KAP usa la imagen que trae el MP3 o un
+  `cover.jpg` / `folder.jpg` en la carpeta del álbum.
 - **Radio por internet:** elige emisoras de una lista de sugeridas (probadas en el Kindle) o añade
   la tuya (AAC / HE-AAC) en *Radio → Editar*. Tu lista se conserva al actualizar KAP.
 - **Solo por Bluetooth:** el Kindle no tiene parlante. Sin un aparato conectado, KAP no suena y
@@ -98,7 +107,7 @@ El detalle completo queda en `kap/instalar.log`.
 
 - **Revisar sin cambiar nada:** `sh /mnt/us/kap/instalar.sh --revisar` (o `--check`)
 - **Actualizar:** copia la carpeta `kap` nueva encima de la vieja y vuelve a tocar *KAP Installer*.
-  Se conservan tus ajustes y la última canción.
+  Se conservan tus ajustes, la última canción, el idioma, las emisoras y las listas.
 - **Desinstalar:** `sh /mnt/us/kap/instalar.sh --quitar` detiene KAP y quita el arranque. Después
   borra por USB la carpeta `kap` y los dos lanzadores. Tu música no se toca.
 

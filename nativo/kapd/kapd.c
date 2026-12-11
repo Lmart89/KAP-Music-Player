@@ -15,6 +15,7 @@
  *   play <seg> <ruta> | seek <seg> | move <±seg> | vol <0-100> | repeat all|one|off
  *   shuffle 0|1 | folder <ruta> | station <n> | sleep <min> | last <seg> <ruta>
  *   stations (vuelve a leer emisoras.txt; la emisora puesta sigue, o se detiene si ya no está)
+ *   source all | source folder <carpeta> | source list <archivo.m3u>   (de dónde sale la cola)
  *
  * Con la pantalla apagada sigue sonando (aplaza la suspensión de powerd mientras suena), y
  * obedece los botones de los auriculares o el parlante Bluetooth (eventos BTavrcpCommand de btfd).
@@ -64,7 +65,14 @@ static int emisora = -1; /* la emisora puesta (índice en emis), o -1 con la mú
 
 /* ajustes (se guardan en ESTADO_F) */
 static int vol = 70, repetir = 0 /* 0 todas, 1 una, 2 no */, aleatorio = 0;
-static char carpeta[512] = "/mnt/us/music";
+static char carpeta[512] = "/mnt/us/music"; /* la carpeta de música (la raíz) */
+/* De dónde sale la cola: toda la música (la raíz y sus subcarpetas), una carpeta (un álbum: solo
+ * los MP3 de esa carpeta) o una lista de reproducción (un .m3u: rutas, en su orden). */
+enum { F_TODA, F_CARPETA, F_LISTA };
+static const char *FUENTES[] = { "all", "folder", "list" };
+static int fuente = F_TODA;
+static char fuente_arg[1024]; /* la carpeta o el .m3u */
+#define PROFUNDIDAD 8
 static char ult_ruta[1024], ult_emisora[512];
 static long ult_pos;
 static int nuevo = 1; /* no había estado guardado (la interfaz puede pasar sus ajustes viejos) */
@@ -164,8 +172,10 @@ static void guardar_estado(void) {
     snprintf(tmp, sizeof tmp, "%s.tmp", ESTADO_F);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "vol=%d\nrepeat=%s\nshuffle=%d\nfolder=%s\nlast_path=%s\nlast_pos=%ld\nlast_station=%s\n",
-            vol, REPETIR[repetir], aleatorio, carpeta, ult_ruta, ult_pos, ult_emisora);
+    fprintf(f, "vol=%d\nrepeat=%s\nshuffle=%d\nfolder=%s\nlast_path=%s\nlast_pos=%ld\nlast_station=%s\n"
+               "source=%s\nsource_arg=%s\n",
+            vol, REPETIR[repetir], aleatorio, carpeta, ult_ruta, ult_pos, ult_emisora,
+            FUENTES[fuente], fuente_arg);
     fclose(f);
     rename(tmp, ESTADO_F);
     ult_guardado = time(NULL);
@@ -188,7 +198,10 @@ static void cargar_estado(void) {
         else if (!strcmp(l, "last_path")) copiar(ult_ruta, sizeof ult_ruta, v);
         else if (!strcmp(l, "last_pos")) ult_pos = atol(v);
         else if (!strcmp(l, "last_station")) copiar(ult_emisora, sizeof ult_emisora, v);
+        else if (!strcmp(l, "source")) { for (int i = 0; i < 3; i++) if (!strcmp(v, FUENTES[i])) fuente = i; }
+        else if (!strcmp(l, "source_arg")) copiar(fuente_arg, sizeof fuente_arg, v);
     }
+    if (fuente != F_TODA && !*fuente_arg) fuente = F_TODA;
     fclose(f);
     if (vol < 0) vol = 0;
     if (vol > 100) vol = 100;
@@ -219,44 +232,81 @@ static void cargar_emisoras(void) {
 
 /* ------------------------------------------------------------ canciones */
 
+/* Por la ruta completa, sin mayúsculas (ASCII): las canciones de un álbum quedan juntas. La
+ * interfaz (kap_musica.lua) ordena igual. */
 static int comparar(const void *a, const void *b) {
-    char x[512], y[512];
-    minusculas(x, sizeof x, ((const Cancion *)a)->nombre);
-    minusculas(y, sizeof y, ((const Cancion *)b)->nombre);
+    char x[1100], y[1100];
+    minusculas(x, sizeof x, ((const Cancion *)a)->ruta);
+    minusculas(y, sizeof y, ((const Cancion *)b)->ruta);
     return strcmp(x, y);
 }
 
-/* Vuelve a leer la carpeta; la canción actual conserva su lugar aunque se haya movido. */
+static void agregar(const char *ruta) {
+    if (ncanc >= MAXN) return;
+    const char *n = strrchr(ruta, '/');
+    canc[ncanc].ruta = strdup(ruta);
+    canc[ncanc].nombre = strdup(n ? n + 1 : ruta);
+    ncanc++;
+}
+
+/* Los MP3 de una carpeta; con profundidad > 0, también los de sus subcarpetas. */
+static void leer_carpeta(const char *dir, int profundidad) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while (ncanc < MAXN && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char r[1100];
+        snprintf(r, sizeof r, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(r, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { if (profundidad > 0) leer_carpeta(r, profundidad - 1); }
+        else if (S_ISREG(st.st_mode) && termina_mp3(e->d_name)) agregar(r);
+    }
+    closedir(d);
+}
+
+/* Una lista .m3u: una ruta por línea (relativa a la carpeta de música o absoluta); # comenta.
+ * Las que ya no existen se saltan. */
+static void leer_lista(const char *archivo) {
+    FILE *f = fopen(archivo, "r");
+    if (!f) return;
+    char l[1100];
+    int primera = 1;
+    while (ncanc < MAXN && fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        char *s = l;
+        if (primera && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) s += 3;
+        primera = 0;
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s || *s == '#') continue;
+        char r[1100];
+        if (*s == '/') copiar(r, sizeof r, s);
+        else snprintf(r, sizeof r, "%s/%s", carpeta, s);
+        struct stat st;
+        if (stat(r, &st) || !S_ISREG(st.st_mode)) continue;
+        agregar(r);
+    }
+    fclose(f);
+}
+
+static void hacer_orden(int empezar);
+
+/* Vuelve a leer la fuente; la canción actual conserva su lugar aunque se haya movido. */
 static void escanear(void) {
     char ruta_actual[1024] = "";
     if (actual >= 0) copiar(ruta_actual, sizeof ruta_actual, canc[actual].ruta);
     for (int i = 0; i < ncanc; i++) { free(canc[i].ruta); free(canc[i].nombre); }
     ncanc = 0;
-    DIR *d = opendir(carpeta);
-    if (d) {
-        struct dirent *e;
-        while (ncanc < MAXN && (e = readdir(d))) {
-            if (e->d_name[0] == '.' || !termina_mp3(e->d_name)) continue;
-            char r[1100];
-            snprintf(r, sizeof r, "%s/%s", carpeta, e->d_name);
-            struct stat st;
-            if (stat(r, &st) || !S_ISREG(st.st_mode)) continue;
-            canc[ncanc].ruta = strdup(r);
-            canc[ncanc].nombre = strdup(e->d_name);
-            ncanc++;
-        }
-        closedir(d);
-    }
-    qsort(canc, ncanc, sizeof(Cancion), comparar);
+    if (fuente == F_LISTA) leer_lista(fuente_arg);
+    else if (fuente == F_CARPETA) leer_carpeta(fuente_arg, 0);
+    else leer_carpeta(carpeta, PROFUNDIDAD);
+    if (fuente != F_LISTA) qsort(canc, ncanc, sizeof(Cancion), comparar);
     int antes = actual;
     actual = -1;
     for (int i = 0; i < ncanc; i++) if (!strcmp(canc[i].ruta, ruta_actual)) actual = i;
     norden = 0;
-    if (actual >= 0) {
-        for (int i = 0; i < ncanc; i++) orden[i] = i;
-        norden = ncanc;
-        paso = actual;
-    }
+    if (actual >= 0) hacer_orden(actual); /* (en aleatorio, otro orden que empieza por la actual) */
     if (antes != actual) cambios++;
 }
 
@@ -960,6 +1010,7 @@ static void estado_completo(Buf *o) {
         cambios, estado_txt, radio ? "radio" : "file", posicion() / 1000.0, dur / 1000.0, vol,
         REPETIR[repetir], aleatorio, falta);
     put(o, "folder %s\nfresh %d\nlast_station %s\nbt %d\n", carpeta, nuevo, ult_emisora, bt >= 2);
+    put(o, "source %s\nsource_arg %s\n", FUENTES[fuente], fuente_arg);
     if (actual >= 0) put(o, "path %s\nindex %d\ncount %d\n", canc[actual].ruta, actual + 1, ncanc);
     else put(o, "count %d\n", ncanc);
     if (emisora >= 0)
@@ -1013,13 +1064,32 @@ static void ejecutar(char *l, Buf *o) {
         guardar_estado();
         cambios++;
     } else if (!strcmp(l, "folder")) {
+        /* otra carpeta de música: vuelve a «toda la música» de esa carpeta */
         if (*arg) {
             detener();
             copiar(carpeta, sizeof carpeta, arg);
+            fuente = F_TODA;
+            fuente_arg[0] = 0;
             escanear();
             norden = 0;
             guardar_estado();
         }
+    } else if (!strcmp(l, "source")) {
+        /* source all | source folder <carpeta> | source list <archivo.m3u>. Si la canción que
+         * suena está en la nueva cola, sigue sonando; si no, se detiene. */
+        char *a2 = strchr(arg, ' ');
+        if (a2) *a2++ = 0; else a2 = "";
+        int nf = -1;
+        for (int i = 0; i < 3; i++) if (!strcmp(arg, FUENTES[i])) nf = i;
+        if (nf < 0 || (nf != F_TODA && !*a2)) { put(o, "error bad source\n"); return; }
+        int habia = actual >= 0 && !radio;
+        if (habia) recordar_posicion(0);
+        fuente = nf;
+        copiar(fuente_arg, sizeof fuente_arg, nf == F_TODA ? "" : a2);
+        escanear();
+        if (habia && actual < 0) detener();
+        guardar_estado();
+        cambios++;
     } else if (!strcmp(l, "play")) {
         char *ruta = strchr(arg, ' ');
         long desde = atol(arg);

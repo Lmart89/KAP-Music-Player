@@ -23,7 +23,7 @@ NECESARIOS = ["bin/kapd", "bin/kap-menu", "bin/kap-mp3dec", "bin/kap-aacdec",
 # lo que se genera en el Kindle y no debe viajar
 IGNORAR = (".log", ".estado", ".old", ".anterior", ".pyc")
 # lo del usuario en el Kindle: su lista de emisoras y su idioma (una actualización no los pisa)
-DEL_USUARIO = {"kap/emisoras.txt", "kap/lang"}
+DEL_USUARIO = {"kap/emisoras.txt", "kap/lang", "kap/listas", "kap/cache"}
 
 
 def main():
@@ -42,7 +42,7 @@ def main():
                     continue
                 ruta = os.path.join(raiz, a)
                 rel = os.path.relpath(ruta, AQUI).replace(os.sep, "/")
-                if rel in DEL_USUARIO:
+                if rel in DEL_USUARIO or any(rel.startswith(d + "/") for d in DEL_USUARIO):
                     continue
                 info = zipfile.ZipInfo.from_file(ruta, rel)
                 # ejecutables: los programas y los .sh (por si se descomprime en Linux)

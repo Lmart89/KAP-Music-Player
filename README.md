@@ -26,6 +26,15 @@ Kindle's language, or choose it in *More → Language*).
 - **The KAP app:** tabs for *Playing*, *Songs*, *Radio* and *More*: music library, player,
   shuffle and repeat, sleep timer, adding songs over Wi-Fi from a phone or computer, and Bluetooth
   device switching.
+- **Play your way:** all your music, one **album** (each folder with MP3 files inside `music`) or a
+  **playlist**. The *Songs* tab shows *All songs*, *Albums* and *Playlists*; tap a song and the
+  music continues within that view.
+- **Playlists:** create, rename and delete them; *Edit* adds songs, moves them up or down and
+  removes them. Hold your finger on a song or an album to add it to a playlist. Your playlists are
+  kept when you update KAP.
+- **Album covers** (turn on in *More → Album covers*): the player shows the song's cover and the
+  albums appear as a grid of thumbnails. KAP uses the picture inside the MP3 or a `cover.jpg` /
+  `folder.jpg` in the album's folder.
 - **Internet radio:** pick stations from a list of suggestions (tested on the Kindle) or add your
   own AAC / HE-AAC stream in *Radio → Edit*. Your list is kept when you update KAP.
 - **Bluetooth only:** the Kindle has no speaker. With no device connected, KAP doesn't play and
@@ -99,7 +108,7 @@ The full report is saved to `kap/instalar.log`.
 
 - **Check without changing anything:** `sh /mnt/us/kap/instalar.sh --check`
 - **Update:** copy the new `kap` folder over the old one and tap *KAP Installer* again. Your
-  settings, last song, language and radio stations are kept.
+  settings, last song, language, radio stations and playlists are kept.
 - **Uninstall:** `sh /mnt/us/kap/instalar.sh --remove` stops KAP and removes the boot task.
   Then delete the `kap` folder and the two launchers by USB. Your music is not touched.
 

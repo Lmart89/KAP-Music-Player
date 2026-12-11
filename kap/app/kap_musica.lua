@@ -217,7 +217,7 @@ function Music.forget(f) listeners[f] = nil end
 function Music.folder(path)
     if path then
         orden("folder " .. path, "track")
-        Music._list = nil
+        Music._list, Music._all, Music._carpetas = nil, nil, nil
     end
     local f = estado().folder
     return (f and f ~= "") and f or Music.DEFAULT_FOLDER
@@ -232,28 +232,266 @@ local function titleOf(name)
 end
 Music.titleOf = titleOf
 
---- Canciones MP3 de la carpeta, ordenadas por nombre (como en kapd). Con refresh, se vuelve a leer.
-function Music.songs(refresh)
-    if Music._list and not refresh then return Music._list end
+---------------------------------------------------------------- la biblioteca
+-- La cola de kapd sale de una «fuente»: toda la música (la carpeta de música y sus subcarpetas),
+-- una carpeta (un álbum: solo sus MP3) o una lista de reproducción (un .m3u en KAP/listas). Aquí
+-- se leen igual que en kapd (mismo orden), para mostrarlas.
+
+local PROFUNDIDAD = 8
+Music.PLAYLIST_DIR = DIR .. "/listas"
+
+local function cancion(path, name, size)
+    return { path = path, name = name, title = titleOf(name), size = size or 0 }
+end
+
+local function porRuta(a, b) return a.path:lower() < b.path:lower() end
+
+--- Los MP3 de una carpeta (con profundidad > 0, también los de sus subcarpetas). En carpetas,
+-- si se pasa, anota las que tienen MP3 propios: { [ruta] = cuántos }.
+local function leerCarpeta(dir, profundidad, out, carpetas)
     local lfs = require("libs/libkoreader-lfs")
-    local found = {}
-    local folder = Music.folder()
-    pcall(function()
-        for name in lfs.dir(folder) do
-            if name:lower():match("%.mp3$") and name:sub(1, 1) ~= "." then
-                local path = folder .. "/" .. name
-                local attr = lfs.attributes(path)
-                if attr and attr.mode == "file" then
-                    found[#found + 1] = { path = path, name = name, title = titleOf(name), size = attr.size }
-                end
+    local ok, iter, obj = pcall(lfs.dir, dir)
+    if not ok or not iter then return out end
+    for name in iter, obj do
+        if name:sub(1, 1) ~= "." then
+            local path = dir .. "/" .. name
+            local attr = lfs.attributes(path)
+            if attr and attr.mode == "directory" then
+                if profundidad > 0 then leerCarpeta(path, profundidad - 1, out, carpetas) end
+            elseif attr and attr.mode == "file" and name:lower():match("%.mp3$") then
+                out[#out + 1] = cancion(path, name, attr.size)
+                if carpetas then carpetas[dir] = (carpetas[dir] or 0) + 1 end
             end
         end
+    end
+    return out
+end
+
+--- Las rutas de una lista .m3u, en su orden (relativas a la carpeta de música o absolutas).
+local function rutasDeLista(archivo)
+    local f = io.open(archivo, "r")
+    if not f then return {} end
+    local t = f:read("*a") or ""
+    f:close()
+    t = t:gsub("^\239\187\191", "")
+    local rutas = {}
+    for linea in t:gmatch("[^\r\n]+") do
+        local r = linea:gsub("^%s+", "")
+        if r ~= "" and r:sub(1, 1) ~= "#" then
+            if r:sub(1, 1) ~= "/" then r = Music.folder() .. "/" .. r end
+            rutas[#rutas + 1] = r
+        end
+    end
+    return rutas
+end
+
+--- Las canciones de una lista (las que ya no existen se saltan, como en kapd).
+local function leerLista(archivo)
+    local lfs = require("libs/libkoreader-lfs")
+    local out = {}
+    for _k, r in ipairs(rutasDeLista(archivo)) do
+        local attr = lfs.attributes(r)
+        if attr and attr.mode == "file" then out[#out + 1] = cancion(r, r:match("([^/]+)$") or r, attr.size) end
+    end
+    return out
+end
+
+--- De dónde sale la cola: "all", "folder" o "list", y la carpeta o el archivo.
+function Music.source()
+    local s = estado()
+    local kind = s.source
+    if kind ~= "folder" and kind ~= "list" then return "all", nil end
+    local arg = s.source_arg
+    if not arg or arg == "" then return "all", nil end
+    return kind, arg
+end
+
+--- Las canciones de una fuente (sin cambiar la de kapd).
+function Music.songsOf(kind, arg)
+    if kind == "list" then return leerLista(arg) end
+    local out = kind == "folder" and leerCarpeta(arg, 0, {}) or leerCarpeta(Music.folder(), PROFUNDIDAD, {})
+    table.sort(out, porRuta)
+    return out
+end
+
+--- Toda la música (para la vista «Todas» y para elegir canciones de una lista). Se recuerda.
+function Music.allSongs(refresh)
+    if Music._all and not refresh then return Music._all end
+    local carpetas = {}
+    local out = leerCarpeta(Music.folder(), PROFUNDIDAD, {}, carpetas)
+    table.sort(out, porRuta)
+    Music._all, Music._carpetas = out, carpetas
+    return out
+end
+
+--- Los álbumes: las carpetas que tienen MP3 propios (a cualquier profundidad), por ruta.
+-- { {path, name, count}, … }; la carpeta de música misma, si tiene canciones sueltas, va primero.
+function Music.albums(refresh)
+    if refresh or not Music._carpetas then Music.allSongs(true) end
+    local raiz = Music.folder()
+    local out = {}
+    for path, n in pairs(Music._carpetas or {}) do
+        out[#out + 1] = { path = path, name = path:match("([^/]+)/*$") or path, count = n, root = path == raiz }
+    end
+    table.sort(out, function(a, b)
+        if a.root ~= b.root then return a.root end
+        return a.path:lower() < b.path:lower()
     end)
-    table.sort(found, function(a, b) return a.name:lower() < b.name:lower() end)
+    return out
+end
+
+---------------------------------------------------------------- listas de reproducción
+
+local function archivoDeLista(nombre) return Music.PLAYLIST_DIR .. "/" .. nombre .. ".m3u" end
+Music.playlistFile = archivoDeLista
+
+--- Un nombre de lista válido (sin / ni caracteres raros), o nil.
+function Music.cleanName(nombre)
+    local n = tostring(nombre or ""):gsub("[/\\:*?\"<>|%c]", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    if n == "" or n:sub(1, 1) == "." then return nil end
+    return n
+end
+
+--- Las listas: { {name, file, count}, … } por nombre.
+function Music.playlists()
+    local lfs = require("libs/libkoreader-lfs")
+    local out = {}
+    local ok, iter, obj = pcall(lfs.dir, Music.PLAYLIST_DIR)
+    if ok and iter then
+        for name in iter, obj do
+            local n = name:match("^(.+)%.m3u8?$")
+            if n and name:sub(1, 1) ~= "." then
+                local file = Music.PLAYLIST_DIR .. "/" .. name
+                out[#out + 1] = { name = n, file = file, count = #rutasDeLista(file) }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.name:lower() < b.name:lower() end)
+    return out
+end
+
+function Music.playlistSongs(nombre) return leerLista(archivoDeLista(nombre)) end
+
+--- Las rutas de una lista, tal cual (también las que ya no existen).
+function Music.playlistPaths(nombre) return rutasDeLista(archivoDeLista(nombre)) end
+
+--- Guarda una lista (rutas relativas a la carpeta de música cuando están dentro). Si es la que
+-- suena, kapd la vuelve a leer.
+function Music.savePlaylist(nombre, rutas)
+    local lfs = require("libs/libkoreader-lfs")
+    if not lfs.attributes(Music.PLAYLIST_DIR) then lfs.mkdir(Music.PLAYLIST_DIR) end
+    local raiz = Music.folder() .. "/"
+    local t = { "#EXTM3U\n" }
+    for _k, r in ipairs(rutas) do
+        if r:sub(1, #raiz) == raiz then r = r:sub(#raiz + 1) end
+        t[#t + 1] = r .. "\n"
+    end
+    local archivo = archivoDeLista(nombre)
+    local f = io.open(archivo .. ".tmp", "wb")
+    if not f then return false end
+    local ok = f:write(table.concat(t))
+    f:close()
+    if not ok then return false end
+    if not os.rename(archivo .. ".tmp", archivo) then
+        -- (en Windows, al probar en el PC, rename no reemplaza)
+        os.remove(archivo)
+        if not os.rename(archivo .. ".tmp", archivo) then return false end
+    end
+    local kind, arg = Music.source()
+    if kind == "list" and arg == archivo then
+        pedir("refresh")
+        Music._list = nil
+        notify("list")
+    end
+    return true
+end
+
+function Music.playlistExists(nombre)
+    local f = io.open(archivoDeLista(nombre), "r")
+    if f then f:close() return true end
+    return false
+end
+
+--- Crea una lista vacía. Devuelve el nombre limpio, o nil y el motivo.
+function Music.createPlaylist(nombre)
+    local n = Music.cleanName(nombre)
+    if not n then return nil, "name" end
+    if Music.playlistExists(n) then return nil, "exists" end
+    if not Music.savePlaylist(n, {}) then return nil, "write" end
+    return n
+end
+
+function Music.renamePlaylist(viejo, nuevo)
+    local n = Music.cleanName(nuevo)
+    if not n then return nil, "name" end
+    if n == viejo then return n end
+    if Music.playlistExists(n) and n:lower() ~= viejo:lower() then return nil, "exists" end
+    if not os.rename(archivoDeLista(viejo), archivoDeLista(n)) then return nil, "write" end
+    -- si sonaba, kapd sigue con el archivo nuevo
+    local kind, arg = Music.source()
+    if kind == "list" and arg == archivoDeLista(viejo) then pedir("source list " .. archivoDeLista(n)) end
+    return n
+end
+
+--- Elimina la lista. Si sonaba, la música sigue con toda la música.
+function Music.deletePlaylist(nombre)
+    local kind, arg = Music.source()
+    local ok = os.remove(archivoDeLista(nombre))
+    if ok and kind == "list" and arg == archivoDeLista(nombre) then
+        orden("source all", "list")
+        Music._list = nil
+    end
+    return ok and true or false
+end
+
+--- Añade canciones al final (las que ya están no se repiten). Devuelve cuántas se añadieron.
+function Music.addToPlaylist(nombre, rutas)
+    local actuales = Music.playlistPaths(nombre)
+    local hay = {}
+    for _k, r in ipairs(actuales) do hay[r] = true end
+    local n = 0
+    for _k, r in ipairs(rutas) do
+        if not hay[r] then
+            actuales[#actuales + 1] = r
+            hay[r] = true
+            n = n + 1
+        end
+    end
+    if n > 0 and not Music.savePlaylist(nombre, actuales) then return nil end
+    return n
+end
+
+function Music.removeFromPlaylist(nombre, ruta)
+    local l = {}
+    for _k, r in ipairs(Music.playlistPaths(nombre)) do
+        if r ~= ruta then l[#l + 1] = r end
+    end
+    return Music.savePlaylist(nombre, l)
+end
+
+--- Sube (delta −1) o baja (+1) una canción en la lista; las que ya no existen no cuentan como
+-- vecinas (no se ven).
+function Music.movePlaylistSong(nombre, ruta, delta)
+    local l = Music.playlistPaths(nombre)
+    local lfs = require("libs/libkoreader-lfs")
+    local i
+    for k, r in ipairs(l) do if r == ruta then i = k break end end
+    if not i then return false end
+    local j = i + delta
+    while l[j] and not lfs.attributes(l[j]) do j = j + delta end
+    if not l[j] then return false end
+    l[i], l[j] = l[j], l[i]
+    return Music.savePlaylist(nombre, l)
+end
+
+--- Canciones MP3 de la fuente que suena, en el orden de kapd. Con refresh, se vuelve a leer.
+function Music.songs(refresh)
+    if Music._list and not refresh then return Music._list end
+    local found = Music.songsOf(Music.source())
     local list = Music._list
     if list and #list == #found then
         local igual = true
-        for i, c in ipairs(found) do if list[i].name ~= c.name then igual = false break end end
+        for i, c in ipairs(found) do if list[i].path ~= c.path then igual = false break end end
         if igual then return list end
     end
     Music._list = found
@@ -264,6 +502,7 @@ end
 function Music.refresh()
     local antes = Music._list
     Music.songs(true)
+    Music.allSongs(true)
     pedir("refresh")
     if Music._list ~= antes then notify("list") end
 end
@@ -501,6 +740,25 @@ function Music.playAll(shuffled)
     Music.play(shuffled and math.random(#l) or 1, 0)
 end
 
+--- Pone a sonar una canción de otra fuente: kapd cambia la cola y la pone.
+function Music.playIn(kind, arg, path, from)
+    local k, a = Music.source()
+    if k ~= kind or (a or "") ~= (arg or "") then
+        pedir(kind == "all" and "source all" or ("source " .. kind .. " " .. arg))
+        Music._list = nil
+    end
+    orden(string.format("play %d %s", math.floor(from or 0), path), "track")
+end
+
+--- Toda una fuente desde el principio (o en aleatorio): un álbum, una lista o toda la música.
+function Music.playSource(kind, arg, shuffled)
+    local l = Music.songsOf(kind, arg)
+    if #l == 0 then return false end
+    if Music.shuffle() ~= (shuffled and true or false) then Music.shuffle(shuffled and true or false) end
+    Music.playIn(kind, arg, l[shuffled and math.random(#l) or 1].path, 0)
+    return true
+end
+
 function Music.stop() orden("stop", "state") end
 
 --- Temporizador: minutos (nil lo quita). Al cumplirse, kapd pausa la música.
@@ -557,7 +815,9 @@ heartbeat = function()
     local s = estado(true)
     visto = s
     local cambio
+    if s.source ~= antes.source or s.source_arg ~= antes.source_arg then Music._list = nil end
     if s.path ~= antes.path or s.station ~= antes.station then cambio = "track"
+    elseif s.source ~= antes.source or s.source_arg ~= antes.source_arg then cambio = "list"
     elseif s.state ~= antes.state then cambio = "state"
     elseif s.vol ~= antes.vol then cambio = "volume"
     elseif s["repeat"] ~= antes["repeat"] or s.shuffle ~= antes.shuffle or s.sleep ~= antes.sleep then cambio = "settings"

@@ -155,6 +155,24 @@ echo "btavDisconnected" >>"$D/eventos"; sleep 2
 probar "se desconecta sonando: pausa al momento, con el aviso" '[ "$(campo state)" = paused ] && [ "$(campo bt)" = 0 ] && grep -q "se desconectó el Bluetooth" "$D/kapd.log"'
 echo "BTstateChanged 2" >>"$D/eventos"; sleep 2
 c stop >/dev/null
+# fuentes: toda la música (con subcarpetas), una carpeta (un álbum) y una lista .m3u
+mkdir -p "$D/music/Disco"; : >"$D/music/Disco/b2.mp3"; : >"$D/music/Disco/a1.mp3"
+c refresh >/dev/null
+probar "toda la música: incluye las subcarpetas" '[ "$(campo count)" = 6 ] && [ "$(campo source)" = all ]'
+c source folder "$D/music/Disco" >/dev/null
+probar "carpeta: solo sus MP3" '[ "$(campo count)" = 2 ] && [ "$(campo source)" = folder ] && [ "$(campo source_arg)" = "$D/music/Disco" ]'
+c play 0 "$D/music/Disco/a1.mp3" >/dev/null; sleep 1; c next >/dev/null; sleep 1
+probar "carpeta: la siguiente es del mismo álbum" '[ "$(campo path)" = "$D/music/Disco/b2.mp3" ]'
+printf '#EXTM3U\nDisco/b2.mp3\n%s/music/01 Uno.mp3\nno-existe.mp3\n' "$D" >"$D/lista.m3u"
+c source list "$D/lista.m3u" >/dev/null
+probar "lista: sigue sonando la que está en ella (la que falta se salta)" '[ "$(campo count)" = 2 ] && [ "$(campo index)" = 1 ] && [ "$(campo state)" = playing ]'
+c next >/dev/null; sleep 1
+probar "lista: la siguiente, en el orden del archivo" '[ "$(campo path)" = "$D/music/01 Uno.mp3" ]'
+c source folder "$D/music/Disco" >/dev/null
+probar "otra fuente sin la que suena: se detiene" '[ "$(campo state)" = stopped ]'
+probar "fuente mal escrita: error" 'c source folder | grep -q "^error"'
+c source all >/dev/null
+probar "de vuelta a toda la música (y se guarda)" '[ "$(campo count)" = 6 ] && grep -q "^source=all" "$D/kapd.estado"'
 # en reposo no despierta: los cambios de contexto voluntarios no suben en 6 s
 pk=$(pgrep -f "^$KAPD -d $D" | head -1)
 cs() { sed -n 's/^voluntary_ctxt_switches:[^0-9]*//p' /proc/$pk/status; }

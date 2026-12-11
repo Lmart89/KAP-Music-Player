@@ -278,6 +278,7 @@ function Screen_:init()
     self.ges_events = {
         Tap = { GestureRange:new{ ges = "tap", range = self.dimen } },
         Swipe = { GestureRange:new{ ges = "swipe", range = self.dimen } },
+        Hold = { GestureRange:new{ ges = "hold", range = self.dimen } },
     }
     self.listener = function(change) if not self.closed then self:onMusicChange(change) end end
     Music.listen(self.listener)
@@ -538,12 +539,12 @@ function Screen_:onTap(_, ges)
 end
 
 --- Cambia de pestaña: cierra esta pantalla y abre la otra («Más» abre el panel de opciones).
-function M.irA(id, desde)
+function M.irA(id, desde, o)
     if id == "more" then return M.menu(desde) end
-    if desde and desde.tab == id then return end
+    if desde and desde.tab == id and not o then return end
     local cls = (id == "songs" and M.Songs) or (id == "radio" and M.Radio) or M.Player
     if desde then UIManager:close(desde) end
-    UIManager:show(cls:new{})
+    UIManager:show(cls:new(o or {}))
 end
 
 --- Zona de la orilla izquierda: deslizar desde ahí hacia la derecha abre el menú (como tocar ☰).
@@ -559,6 +560,13 @@ end
 
 function Screen_:tocar() end
 function Screen_:deslizar() end
+function Screen_:mantener() end
+
+--- Mantener el dedo (en la biblioteca: añadir a una lista).
+function Screen_:onHold(_, ges)
+    if self:mantener(ges) then return true end
+    return self:tocar(ges) or true
+end
 
 --- La flecha de arriba (o deslizar desde la orilla): en una pestaña abre «Más»; si no, cierra.
 function Screen_:onMenu()
@@ -691,7 +699,8 @@ function Player:header()
     local list = Music.songs()
     local st = not c and Music.station()
     local side = u(232)
-    local cover = icon(st and "b_radio" or "cover", side, side, WHITE, function()
+    local bb = c and M.portadas() and require("kap_portada").forSong(c, side)
+    local cover = bb and M.Picture:new{ bb = bb } or icon(st and "b_radio" or "cover", side, side, WHITE, function()
         return FrameContainer:new{
             background = GRAY_LINE, bordersize = 0, radius = u(28), padding = 0,
             CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
@@ -705,6 +714,8 @@ function Player:header()
     elseif c then
         title = c.title
         sub = T(tr("%1 · song %2 of %3"), Music.playing() and tr("Playing") or tr("Paused"), index, #list)
+        local donde = M.nombreFuente()
+        if donde then sub = sub .. " · " .. donde end
     else
         title, sub = tr("Choose a song"), T(tr("%1 songs · tap here or the Songs tab"), #list)
     end
@@ -883,7 +894,7 @@ function Player:tocar(ges)
     if dentro(self.shuffle_frame, ges) then Music.shuffle(not Music.shuffle()) return true end
     if self.sleep_frame and dentro(self.sleep_frame, ges) then M.elegirTemporizador() return true end
     if dentro(self.header_frame, ges) then
-        M.irA(Music.station() and "radio" or "songs", self)
+        if Music.station() then M.irA("radio", self) else M.irA("songs", self, { follow = true }) end
         return true
     end
 end
@@ -892,17 +903,70 @@ function Player:deslizar(paso)
     if paso > 0 then Music.next(true) else Music.prev() end
 end
 
----------------------------------------------------------------- lista de canciones
+---------------------------------------------------------------- biblioteca: canciones, álbumes y listas
 
+--- La pestaña «Canciones» es la biblioteca, con tres vistas (arriba, tres chips): todas las
+-- canciones, los álbumes (las carpetas con MP3) y las listas de reproducción. Tocar un álbum o una
+-- lista abre su detalle, con «Reproducir» y «Aleatorio»; tocar una canción la pone a sonar dentro
+-- de esa vista (kapd cambia la cola: toda la música, el álbum o la lista). Mantener el dedo sobre
+-- una canción (o un álbum) la añade a una lista. Una lista se edita con «Editar»: añadir canciones,
+-- subirlas, bajarlas o quitarlas, renombrarla o eliminarla.
 local Songs = Screen_:extend{
     name = "kap_canciones",
     tab = "songs",
     page = 1,
 }
 
-local function totalText()
-    local n = #Music.songs()
-    local t, all = Music.total()
+local SETTING_VISTA = "kap_vista"
+local SETTING_PORTADAS = "kap_portadas"
+local VISTAS = { { id = "all", texto = "All songs" }, { id = "albums", texto = "Albums" }, { id = "lists", texto = "Playlists" } }
+
+-- la vista se recuerda al cambiar de pestaña; la de arriba, también al volver a abrir KAP
+M.vista = {}
+
+--- ¿Se muestran las portadas (en el reproductor y los álbumes en cuadrícula)? Se activa en «Más».
+function M.portadas() return G_reader_settings:isTrue(SETTING_PORTADAS) end
+
+function M.cambiarPortadas()
+    G_reader_settings:flipNilOrFalse(SETTING_PORTADAS)
+    local top = UIManager:getNthTopWidget()
+    if top and top.redraw then top:redraw() end
+end
+
+--- Una imagen ya decodificada (Blitbuffer), pintada tal cual.
+local Picture = Widget:extend{ bb = nil }
+
+function Picture:getSize() return Geom:new{ w = self.bb:getWidth(), h = self.bb:getHeight() } end
+
+function Picture:paintTo(bb, x, y)
+    self.dimen = Geom:new{ x = x, y = y, w = self.bb:getWidth(), h = self.bb:getHeight() }
+    bb:blitFrom(self.bb, x, y, 0, 0, self.dimen.w, self.dimen.h)
+end
+
+M.Picture = Picture
+
+--- El nombre de lo que suena: el álbum o la lista (nil con toda la música).
+function M.nombreFuente()
+    local kind, arg = Music.source()
+    if kind == "list" then return arg:match("([^/]+)%.m3u8?$") end
+    if kind == "folder" then
+        if arg == Music.folder() then return tr("Songs not in a folder") end
+        return arg:match("([^/]+)/*$")
+    end
+end
+
+local function nombreAlbum(a)
+    if a.root then return tr("Songs not in a folder") end
+    return a.name
+end
+
+local function totalText(list)
+    local n = #list
+    local t, all = 0, true
+    for _k, c in ipairs(list) do
+        local d = Music.duration(c)
+        if d and d > 0 then t = t + d else all = false end
+    end
     local s = n == 1 and tr("1 song") or T(tr("%1 songs"), n)
     if all and t > 0 then
         local h, m = math.floor(t / 3600), math.floor(t / 60) % 60
@@ -917,33 +981,170 @@ local function folderLabel()
 end
 
 --- Título grande de una pestaña, con una línea debajo; a la derecha, lo que se pase.
-local function tabHeader(titulo, sub, derecha)
+local function tabHeader(titulo, sub, derecha, arriba)
     local w = Screen:getWidth()
     local inner = w - 2 * u(24)
-    local info = VerticalGroup:new{ align = "left",
-        tx(titulo, 30, { bold = true }),
-        VerticalSpan:new{ width = u(4) },
-        tx(sub, 13, { color = GRAY_TEXT, max = inner - (derecha and derecha:getSize().w + u(12) or 0) }) }
+    local max = inner - (derecha and derecha:getSize().w + u(12) or 0)
+    local info = VerticalGroup:new{ align = "left" }
+    if arriba then
+        info[#info + 1] = arriba
+        info[#info + 1] = VerticalSpan:new{ width = u(2) }
+    end
+    info[#info + 1] = tx(titulo, 30, { bold = true, max = max })
+    info[#info + 1] = VerticalSpan:new{ width = u(4) }
+    info[#info + 1] = tx(sub, 13, { color = GRAY_TEXT, max = max })
     return FrameContainer:new{ bordersize = 0, padding = 0,
         padding_left = u(24), padding_right = u(24), padding_top = u(8),
         derecha and ends(info, derecha, inner) or LeftContainer:new{
             dimen = Geom:new{ w = inner, h = info:getSize().h }, info } }
 end
 
---- Una fila: número (o ♪ si suena), título y duración. La que suena, en una banda gris.
-function Songs:row(i, c, pressed, width)
-    local playing = (select(2, Music.current())) == i and Music.active()
-    local dur = Music.duration(c)
+--- La píldora negra «▶ Reproducir» (o, sin_icono, solo el texto: «Listo»).
+local function playChip(t, sin_icono)
+    local label = sin_icono and t or (I.play .. "  " .. t)
+    return FrameContainer:new{
+        background = BLACK, bordersize = 0, radius = u(22), padding = 0,
+        padding_left = u(16), padding_right = u(16),
+        CenterContainer:new{ dimen = Geom:new{ w = tx(label, 13, { semi = true }):getSize().w, h = u(44) },
+            tx(label, 13, { semi = true, color = WHITE }) },
+    }
+end
+
+--- Un botón redondo pequeño (↑ ↓ ✕ de la lista en edición).
+local function miniRound(t, pressed)
+    local side = u(36)
+    return FrameContainer:new{ background = pressed and GRAY_SOFT or GRAY_LINE, bordersize = 0,
+        radius = side / 2, padding = 0,
+        CenterContainer:new{ dimen = Geom:new{ w = side, h = side }, tx(t, 14, { semi = true }) } }
+end
+
+local ROW_H = 48
+
+--- La píldora de la derecha de una fila («+ Añadir», «Quitar»…): negra o con borde.
+local function accion(t, negra, pressed)
+    local bg = negra and BLACK or WHITE
+    if pressed then bg = negra and Blitbuffer.COLOR_GRAY_4 or GRAY_SOFT end
+    local border = negra and 0 or math.max(1, u(1.5))
+    return FrameContainer:new{
+        background = bg, bordersize = border, color = GRAY_EDGE, radius = u(18), padding = 0,
+        padding_left = u(14) - border, padding_right = u(14) - border,
+        CenterContainer:new{ dimen = Geom:new{ w = tx(t, 13, { semi = true }):getSize().w, h = u(36) - 2 * border },
+            tx(t, 13, { semi = true, color = negra and WHITE or BLACK }) },
+    }
+end
+
+function Songs:init()
+    local v = M.vista
+    if self.follow then
+        -- desde el reproductor: lo que suena (el álbum, la lista o todas)
+        local kind, arg = Music.source()
+        if kind == "folder" then
+            v.view = "album"
+            v.album = { path = arg, name = arg:match("([^/]+)/*$") or arg, root = arg == Music.folder() }
+        elseif kind == "list" then
+            v.view, v.lista = "list", arg:match("([^/]+)%.m3u8?$")
+        else
+            v.view = "all"
+        end
+    end
+    if self.view then v.view = self.view end
+    v.view = v.view or G_reader_settings:readSetting(SETTING_VISTA) or "all"
+    if (v.view == "album" and not v.album) or (v.view == "list" and not (v.lista and Music.playlistExists(v.lista))) then
+        v.view = v.view == "list" and "lists" or "albums"
+    end
+    Screen_.init(self)
+end
+
+--- De dónde salen las canciones de esta vista (para ponerlas a sonar).
+function Songs:fuente()
+    local v = M.vista
+    if v.view == "album" then return "folder", v.album.path end
+    if v.view == "list" then return "list", Music.playlistFile(v.lista) end
+    return "all", nil
+end
+
+function Songs:esDeCanciones()
+    local v = M.vista.view
+    return v == "all" or v == "album" or v == "list"
+end
+
+--- Cambia de vista (y de página); las de arriba se recuerdan para la próxima vez.
+function Songs:setView(view, extra)
+    local v = M.vista
+    v.view = view
+    if extra then for k, x in pairs(extra) do v[k] = x end end
+    if view == "all" or view == "albums" or view == "lists" then
+        G_reader_settings:saveSetting(SETTING_VISTA, view)
+    end
+    self.page, self.page_set, self.editing = 1, false, false
+    self:redraw()
+end
+
+--- Lo que va en la lista, en orden.
+function Songs:items()
+    local v = M.vista
+    local items = {}
+    self.songs = nil
+    if v.view == "albums" then
+        for _k, a in ipairs(Music.albums()) do items[#items + 1] = { kind = "album", album = a } end
+        if #items == 0 then items[1] = { kind = "empty", text = T(tr("No MP3 files in %1"), Music.folder()) } end
+        return items
+    end
+    if v.view == "lists" then
+        items[1] = { kind = "new" }
+        for _k, l in ipairs(Music.playlists()) do items[#items + 1] = { kind = "list", lista = l } end
+        if #items == 1 then items[2] = { kind = "empty", text = tr("No playlists yet: create one to choose your songs.") } end
+        return items
+    end
+    local songs
+    if v.view == "album" then songs = Music.songsOf("folder", v.album.path)
+    elseif v.view == "list" then songs = Music.playlistSongs(v.lista)
+    else songs = Music.allSongs() end
+    self.songs = songs
+    if v.view == "list" and self.editing then items[1] = { kind = "actions" } end
+    for i, c in ipairs(songs) do items[#items + 1] = { kind = "song", song = c, n = i } end
+    if #songs == 0 then
+        if v.view == "list" then
+            items[#items + 1] = { kind = "empty", text = self.editing and tr("Tap “Add songs” to choose them.")
+                or tr("This playlist is empty: tap Edit to add songs.") }
+        else
+            items[#items + 1] = { kind = "empty", text = T(tr("No MP3 files in %1"), v.view == "album" and v.album.path or Music.folder()) }
+            items[#items + 1] = { kind = "empty", text = tr("Copy them over USB or with Songs over Wi-Fi in More.") }
+        end
+    end
+    return items
+end
+
+--- ¿Esta canción es la que suena (o está cargada)?
+local function esActual(c)
+    local cur = Music.current()
+    return cur and cur.path == c.path and Music.active()
+end
+
+--- Una fila de canción: número (o ♪ si suena), título y duración (o, editando, ↑ ↓ ✕).
+function Songs:songRow(it, pressed, width, idx)
+    local c = it.song
+    local playing = esActual(c)
     local inner = width - 2 * u(12)
-    local right = tx(dur > 0 and Mp3.time(dur) or "", 13, { color = GRAY_TEXT })
+    local right
+    if self.editing then
+        local b = { up = frame(miniRound("↑", pressed == "up")), down = frame(miniRound("↓", pressed == "down")),
+            del = frame(miniRound("✕", pressed == "del")) }
+        self.edit_btns[idx] = b
+        right = HorizontalGroup:new{ align = "center", b.up, HorizontalSpan:new{ width = u(6) }, b.down,
+            HorizontalSpan:new{ width = u(6) }, b.del }
+    else
+        local dur = Music.duration(c)
+        right = tx(dur > 0 and Mp3.time(dur) or "", 13, { color = GRAY_TEXT })
+    end
     local left = HorizontalGroup:new{ align = "center",
         CenterContainer:new{ dimen = Geom:new{ w = u(24), h = u(24) },
-            tx(playing and I.music or tostring(i), 13, { semi = playing, color = playing and BLACK or GRAY_TEXT }) },
+            tx(playing and I.music or tostring(it.n), 13, { semi = playing, color = playing and BLACK or GRAY_TEXT }) },
         HorizontalSpan:new{ width = u(14) },
-        tx(c.title, 16, { semi = playing or pressed, max = inner - u(38) - right:getSize().w - u(12) }),
+        tx(c.title, 16, { semi = playing or pressed == true, max = inner - u(38) - right:getSize().w - u(12) }),
     }
-    local h = u(48)
-    local bg = (pressed and GRAY_SOFT) or (playing and GRAY_LINE) or nil
+    local h = u(ROW_H)
+    local bg = (pressed == true and GRAY_SOFT) or (playing and GRAY_LINE) or nil
     local body = FrameContainer:new{
         background = bg, bordersize = 0, radius = u(14), padding = 0,
         padding_left = u(12), padding_right = u(12),
@@ -951,6 +1152,87 @@ function Songs:row(i, c, pressed, width)
     }
     return VerticalGroup:new{ align = "center", body,
         LineWidget:new{ background = bg and WHITE or GRAY_LINE, dimen = Geom:new{ w = width - 2 * u(12), h = 1 } } }
+end
+
+--- Una fila con icono, nombre y, a la derecha, un dato (álbum o lista).
+local function filaIcono(sym, nombre, dato, width, pressed, activa)
+    local inner = width - 2 * u(12)
+    local right = tx(dato, 13, { color = GRAY_TEXT })
+    local left = HorizontalGroup:new{ align = "center",
+        CenterContainer:new{ dimen = Geom:new{ w = u(24), h = u(24) }, tx(activa and I.music or sym, 14, { color = activa and BLACK or GRAY_TEXT }) },
+        HorizontalSpan:new{ width = u(14) },
+        tx(nombre, 16, { semi = activa or pressed, max = inner - u(38) - right:getSize().w - u(12) }),
+    }
+    local bg = (pressed and GRAY_SOFT) or (activa and GRAY_LINE) or nil
+    return VerticalGroup:new{ align = "center",
+        FrameContainer:new{ background = bg, bordersize = 0, radius = u(14), padding = 0,
+            padding_left = u(12), padding_right = u(12),
+            CenterContainer:new{ dimen = Geom:new{ w = inner, h = u(ROW_H) - 1 }, ends(left, right, inner) } },
+        LineWidget:new{ background = bg and WHITE or GRAY_LINE, dimen = Geom:new{ w = inner, h = 1 } } }
+end
+
+local function suena(kind, arg)
+    if not Music.active() or Music.station() then return false end
+    local k, a = Music.source()
+    return k == kind and a == arg
+end
+
+function Songs:row(it, pressed, idx)
+    local width = Screen:getWidth() - 2 * u(16)
+    if it.kind == "song" then return self:songRow(it, pressed, width, idx) end
+    if it.kind == "album" then
+        local a = it.album
+        return filaIcono(I.folder, nombreAlbum(a), a.count == 1 and tr("1 song") or T(tr("%1 songs"), a.count),
+            width, pressed, suena("folder", a.path))
+    end
+    if it.kind == "list" then
+        local l = it.lista
+        return filaIcono(I.list, l.name, l.count == 1 and tr("1 song") or T(tr("%1 songs"), l.count),
+            width, pressed, suena("list", l.file))
+    end
+    if it.kind == "new" then
+        return CenterContainer:new{ dimen = Geom:new{ w = width, h = u(ROW_H) },
+            FrameContainer:new{ background = pressed and GRAY_SOFT or GRAY_LINE, bordersize = 0, radius = u(20), padding = 0,
+                CenterContainer:new{ dimen = Geom:new{ w = width, h = u(40) },
+                    tx("+  " .. tr("New playlist…"), 14, { semi = true }) } } }
+    end
+    if it.kind == "actions" then
+        self.action_frames = {
+            add = frame(accion("+ " .. tr("Add songs"), true, pressed == "add")),
+            rename = frame(accion(tr("Rename"), false, pressed == "rename")),
+            delete = frame(accion(tr("Delete playlist"), false, pressed == "delete")),
+        }
+        local a = self.action_frames
+        return CenterContainer:new{ dimen = Geom:new{ w = width, h = u(ROW_H) },
+            HorizontalGroup:new{ align = "center", a.add, HorizontalSpan:new{ width = u(8) }, a.rename,
+                HorizontalSpan:new{ width = u(8) }, a.delete } }
+    end
+    -- empty
+    return FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12),
+        LeftContainer:new{ dimen = Geom:new{ w = width - u(12), h = u(ROW_H) },
+            tx(it.text or "", 14, { color = GRAY_TEXT, max = width - u(12) }) } }
+end
+
+--- Una celda de la cuadrícula de álbumes: la portada (o un cuadro gris con la carpeta), el nombre
+-- y cuántas canciones tiene.
+function Songs:albumCell(a, cell_w, side, pressed)
+    local songs = Music.songsOf("folder", a.path)
+    local bb = require("kap_portada").forAlbum(a, side, songs)
+    local cover
+    if bb then
+        cover = Picture:new{ bb = bb }
+    else
+        cover = FrameContainer:new{ background = GRAY_LINE, bordersize = 0, radius = u(12), padding = 0,
+            CenterContainer:new{ dimen = Geom:new{ w = side, h = side },
+                tx(I.folder, math.floor(side / u(1) / 3), { color = Blitbuffer.COLOR_GRAY_9 }) } }
+    end
+    local activa = suena("folder", a.path)
+    local box = FrameContainer:new{ background = pressed and GRAY_SOFT or (activa and GRAY_LINE) or WHITE,
+        bordersize = 0, radius = u(12), padding = u(4), cover }
+    return CenterContainer:new{ dimen = Geom:new{ w = cell_w, h = side + u(8) + u(40) },
+        VerticalGroup:new{ align = "center", box, VerticalSpan:new{ width = u(4) },
+            tx((activa and (I.music .. " ") or "") .. nombreAlbum(a), 13, { semi = true, max = cell_w - u(8) }),
+            tx(a.count == 1 and tr("1 song") or T(tr("%1 songs"), a.count), 11, { color = GRAY_TEXT, max = cell_w - u(8) }) } }
 end
 
 --- El reproductor pequeño de abajo: título y tiempo, ⏯ y ⏭. Tocar el título abre «Sonando».
@@ -1012,57 +1294,127 @@ function Songs:mini()
     }
 end
 
+--- El encabezado de la vista: título, qué hay y, a la derecha, los chips que tocan.
+function Songs:header()
+    local v = M.vista
+    self.play_frame, self.shuffle_btn_frame, self.edit_frame, self.back_frame = nil, nil, nil, nil
+    local right = HorizontalGroup:new{ align = "center" }
+    local function add(fr)
+        if #right > 0 then right[#right + 1] = HorizontalSpan:new{ width = u(8) } end
+        right[#right + 1] = fr
+        return fr
+    end
+    local titulo, sub, arriba
+    if v.view == "albums" then
+        local n = #Music.albums()
+        titulo, sub = tr("Music"), folderLabel() .. " · " .. (n == 1 and tr("1 album") or T(tr("%1 albums"), n))
+    elseif v.view == "lists" then
+        local n = #Music.playlists()
+        titulo, sub = tr("Music"), n == 1 and tr("1 playlist") or T(tr("%1 playlists"), n)
+    else
+        local songs = self.songs or {}
+        if v.view == "album" then
+            titulo, sub = nombreAlbum(v.album), totalText(songs)
+        elseif v.view == "list" then
+            titulo, sub = v.lista, totalText(songs)
+        else
+            titulo, sub = tr("Music"), folderLabel() .. " · " .. totalText(songs)
+        end
+        if v.view ~= "all" then
+            self.back_frame = frame(tx("‹  " .. (v.view == "album" and tr("Albums") or tr("Playlists")), 14, { semi = true }))
+            arriba = self.back_frame
+        end
+        if self.editing then
+            self.edit_frame = add(frame(playChip(tr("Done"), true)))
+        else
+            if #songs > 0 then
+                self.play_frame = add(frame(playChip(tr("Play"))))
+                self.shuffle_btn_frame = add(frame(chip(tr("Shuffle"), false)))
+            end
+            if v.view == "list" then self.edit_frame = add(frame(chip(tr("Edit"), false))) end
+        end
+    end
+    return tabHeader(titulo, sub, #right > 0 and right or nil, arriba)
+end
+
+--- Los tres chips de las vistas (solo en las de arriba).
+function Songs:segments()
+    local v = M.vista.view
+    local row = HorizontalGroup:new{ align = "center" }
+    self.seg_frames = {}
+    for n, s in ipairs(VISTAS) do
+        if n > 1 then row[#row + 1] = HorizontalSpan:new{ width = u(8) } end
+        self.seg_frames[n] = frame(chip(tr(s.texto), v == s.id))
+        row[#row + 1] = self.seg_frames[n]
+    end
+    return FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(24), padding_top = u(12),
+        LeftContainer:new{ dimen = Geom:new{ w = Screen:getWidth() - 2 * u(24), h = u(44) }, row } }
+end
+
 function Songs:build()
     local w, h = Screen:getWidth(), Screen:getHeight()
-    local list = Music.songs()
-    local width = w - 2 * u(16)
-    if not self.page_set then
-        local _k, i = Music.current()
-        self.first_focus = i
-    end
-
-    self.all_frame = frame(FrameContainer:new{
-        background = BLACK, bordersize = 0, radius = u(22), padding = 0,
-        padding_left = u(16), padding_right = u(16),
-        CenterContainer:new{ dimen = Geom:new{ w = tx(I.play .. "  " .. tr("All"), 13, { semi = true }):getSize().w, h = u(44) },
-            tx(I.play .. "  " .. tr("All"), 13, { semi = true, color = WHITE }) },
-    })
-    self.shuffle_btn_frame = frame(chip(tr("Shuffle"), false))
-    local header = tabHeader(tr("Songs"), folderLabel() .. " · " .. totalText(),
-        HorizontalGroup:new{ align = "center", self.all_frame, HorizontalSpan:new{ width = u(8) },
-            self.shuffle_btn_frame })
+    local v = M.vista
+    self.all = self:items()
+    local header = self:header()
+    local top = VerticalGroup:new{ align = "center", header }
+    self.seg_frames = nil
+    if v.view == "all" or v.view == "albums" or v.view == "lists" then top[#top + 1] = self:segments() end
 
     -- abajo: páginas y el reproductor pequeño
     local mini = self:mini()
     self.mini_frame = mini and frame(mini)
     local pager_h = u(44)
     local footer_h = pager_h + u(6) + (mini and (mini:getSize().h + u(10)) or 0) + u(10)
-    local row_h = u(48)
-    local free = h - self:topBar(w):getSize().h - header:getSize().h - u(14) - footer_h - self:bottomHeight(nil)
-    self.per_page = math.max(1, math.floor(free / row_h))
-    self.pages = math.max(1, math.ceil(#list / self.per_page))
-    if not self.page_set and self.first_focus then
-        self.page = math.floor((self.first_focus - 1) / self.per_page) + 1
+    local free = h - self:topBar(w):getSize().h - top:getSize().h - u(14) - footer_h - self:bottomHeight(nil)
+    local width = w - 2 * u(16)
+
+    -- álbumes en cuadrícula (con las portadas): 3 columnas y las filas que quepan
+    self.grid = v.view == "albums" and M.portadas() and self.all[1] and self.all[1].kind == "album"
+    local cols, cell_w, side, cell_h
+    if self.grid then
+        cols = 3
+        cell_w = math.floor(width / cols)
+        local filas = math.max(1, math.floor(free / (cell_w + u(40))))
+        cell_h = math.floor(free / filas)
+        side = math.max(u(60), math.min(cell_w - u(16), cell_h - u(8) - u(40) - u(8)))
+        self.per_page = cols * filas
+    else
+        self.per_page = math.max(1, math.floor(free / u(ROW_H)))
+    end
+    self.pages = math.max(1, math.ceil(#self.all / self.per_page))
+    if not self.page_set and self:esDeCanciones() then
+        local cur = Music.current()
+        for i, it in ipairs(self.all) do
+            if cur and it.song and it.song.path == cur.path then self.page = math.floor((i - 1) / self.per_page) + 1 break end
+        end
     end
     self.page_set = true
     self.page = math.max(1, math.min(self.page, self.pages))
 
-    self.row_frames = {}
+    self.row_frames, self.edit_btns, self.action_frames = {}, {}, nil
     local rows = VerticalGroup:new{ align = "center" }
-    if #list == 0 then
-        rows[#rows + 1] = VerticalSpan:new{ width = u(30) }
-        rows[#rows + 1] = tx(T(tr("No MP3 files in %1"), Music.folder()), 16, { color = GRAY_TEXT, max = width })
-        rows[#rows + 1] = VerticalSpan:new{ width = u(8) }
-        rows[#rows + 1] = tx(tr("Copy them over USB or choose another folder in More."), 14, { color = GRAY_TEXT, max = width })
-    end
     local first = (self.page - 1) * self.per_page + 1
-    for i = first, math.min(#list, first + self.per_page - 1) do
-        self.row_frames[i] = frame(self:row(i, list[i], false, width))
-        rows[#rows + 1] = self.row_frames[i]
+    local last = math.min(#self.all, first + self.per_page - 1)
+    if self.grid then
+        local fila
+        for i = first, last do
+            if (i - first) % cols == 0 then
+                fila = HorizontalGroup:new{ align = "top" }
+                rows[#rows + 1] = fila
+            end
+            self.row_frames[i] = frame(self:albumCell(self.all[i].album, cell_w, side))
+            fila[#fila + 1] = self.row_frames[i]
+        end
+    else
+        for i = first, last do
+            self.row_frames[i] = frame(self:row(self.all[i], false, i))
+            rows[#rows + 1] = self.row_frames[i]
+        end
     end
+    self.grid_cell = self.grid and { w = cell_w, side = side } or nil
     Music.saveDurations()
 
-    local content = VerticalGroup:new{ align = "center", header, VerticalSpan:new{ width = u(14) }, rows }
+    local content = VerticalGroup:new{ align = "center", top, VerticalSpan:new{ width = u(14) }, rows }
     local fw = w - 2 * u(24)
     self.prev_page_frame = frame(tx(self.page > 1 and tr("‹  Previous") or " ", 13, { semi = true }))
     self.next_page_frame = frame(tx(self.page < self.pages and tr("Next  ›") or " ", 13, { semi = true }))
@@ -1085,8 +1437,28 @@ function Songs:build()
     self:assemble(content, footer)
 end
 
+--- Repinta las filas de esta página (cambió la que suena, o se movió una canción).
+function Songs:repaintRows()
+    if self.grid then
+        local ok = true
+        for i, fr in pairs(self.row_frames or {}) do
+            local it = self.all[i]
+            ok = self:repaintPart(fr, self:albumCell(it.album, self.grid_cell.w, self.grid_cell.side)) and ok
+        end
+        return ok
+    end
+    local ok = true
+    for i, fr in pairs(self.row_frames or {}) do
+        if self.all[i] then ok = self:repaintPart(fr, self:row(self.all[i], false, i)) and ok end
+    end
+    return ok
+end
+
 function Songs:onMusicChange(change)
-    if change == "list" then return self:redraw() end
+    if change == "list" then
+        if M.vista.view == "all" then Music.allSongs(true) end
+        return self:redraw()
+    end
     if change == "pos" then
         -- el tiempo del reproductor pequeño, una vez por segundo
         local e = Music.status()
@@ -1098,14 +1470,7 @@ function Songs:onMusicChange(change)
     if change ~= "track" and change ~= "state" then return end
     -- otra canción (o la primera): el reproductor pequeño cambia de alto o aparece; se rehace todo
     if change == "track" and not self.mini_frame then return self:redraw() end
-    local list = Music.songs()
-    local width = Screen:getWidth() - 2 * u(16)
-    local ok = true
-    for i, fr in pairs(self.row_frames or {}) do
-        if list[i] then
-            ok = self:repaintPart(fr, self:row(i, list[i], false, width)) and ok
-        end
-    end
+    local ok = self:repaintRows()
     if self.mini_frame then ok = self:repaintPart(self.mini_frame, self:mini() or self.mini_frame[1]) and ok end
     if not ok then self:redraw() end
 end
@@ -1124,19 +1489,45 @@ function Songs:goToPlayer()
     M.irA("playing", self)
 end
 
+--- La fila apretada un momento y luego lo suyo.
+function Songs:apretarFila(i, f, pressed)
+    local fr = self.row_frames[i]
+    local it = self.all[i]
+    if self.grid then
+        self:repaintPart(fr, self:albumCell(it.album, self.grid_cell.w, self.grid_cell.side, true))
+    else
+        self:repaintPart(fr, self:row(it, pressed == nil and true or pressed, i))
+    end
+    UIManager:scheduleIn(0.15, function()
+        if self.closed then return end
+        f()
+    end)
+end
+
 function Songs:tocar(ges)
-    if dentro(self.all_frame, ges) then
-        if #Music.songs() > 0 then
-            Music.playAll(false)
-            self:goToPlayer()
+    local v = M.vista
+    for n, fr in ipairs(self.seg_frames or {}) do
+        if dentro(fr, ges) then
+            if v.view ~= VISTAS[n].id then self:setView(VISTAS[n].id) end
+            return true
         end
+    end
+    if self.back_frame and dentro(self.back_frame, ges) then
+        self:setView(v.view == "album" and "albums" or "lists")
         return true
     end
-    if dentro(self.shuffle_btn_frame, ges) then
-        if #Music.songs() > 0 then
-            Music.playAll(true)
-            self:goToPlayer()
-        end
+    if self.play_frame and dentro(self.play_frame, ges) then
+        if Music.playSource(self:fuente()) then self:goToPlayer() end
+        return true
+    end
+    if self.shuffle_btn_frame and dentro(self.shuffle_btn_frame, ges) then
+        local kind, arg = self:fuente()
+        if Music.playSource(kind, arg, true) then self:goToPlayer() end
+        return true
+    end
+    if self.edit_frame and dentro(self.edit_frame, ges) then
+        self.editing = not self.editing
+        self:redraw()
         return true
     end
     if dentro(self.prev_page_frame, ges) then self:turnPage(-1) return true end
@@ -1160,18 +1551,297 @@ function Songs:tocar(ges)
             return true
         end
     end
-    local list = Music.songs()
-    local width = Screen:getWidth() - 2 * u(16)
+    if self.action_frames then
+        local a = self.action_frames
+        if dentro(a.add, ges) then M.elegirCanciones(v.lista, self) return true end
+        if dentro(a.rename, ges) then M.renombrarLista(v.lista, function(n) v.lista = n self:redraw() end) return true end
+        if dentro(a.delete, ges) then
+            M.eliminarLista(v.lista, function() self:setView("lists") end)
+            return true
+        end
+    end
+    -- editando una lista: ↑ ↓ ✕
+    for i, b in pairs(self.edit_btns or {}) do
+        local it = self.all[i]
+        for _k, id in ipairs({ "up", "down", "del" }) do
+            if dentro(b[id], ges) then
+                self:repaintPart(b[id], miniRound(id == "up" and "↑" or id == "down" and "↓" or "✕", true))
+                UIManager:scheduleIn(0.15, function()
+                    if self.closed then return end
+                    if id == "del" then
+                        Music.removeFromPlaylist(v.lista, it.song.path)
+                        self:redraw()
+                    else
+                        Music.movePlaylistSong(v.lista, it.song.path, id == "up" and -1 or 1)
+                        self:redraw()
+                    end
+                end)
+                return true
+            end
+        end
+    end
     for i, fr in pairs(self.row_frames or {}) do
-        if dentro(fr, ges) and list[i] then
-            self:repaintPart(fr, self:row(i, list[i], true, width))
+        local it = self.all[i]
+        if dentro(fr, ges) and it then
+            if it.kind == "song" and not self.editing then
+                local kind, arg = self:fuente()
+                self:apretarFila(i, function()
+                    Music.playIn(kind, arg, it.song.path, 0)
+                    self:goToPlayer()
+                end)
+                return true
+            elseif it.kind == "album" then
+                self:apretarFila(i, function() self:setView("album", { album = it.album }) end)
+                return true
+            elseif it.kind == "list" then
+                self:apretarFila(i, function() self:setView("list", { lista = it.lista.name }) end)
+                return true
+            elseif it.kind == "new" then
+                self:apretarFila(i, function()
+                    self:repaintPart(fr, self:row(it, false, i))
+                    M.nuevaLista(function(n) self:setView("list", { lista = n }) self.editing = true self:redraw() end)
+                end)
+                return true
+            end
+        end
+    end
+end
+
+--- Mantener el dedo: una canción o un álbum se añaden a una lista; una lista se renombra o elimina.
+function Songs:mantener(ges)
+    local v = M.vista
+    for i, fr in pairs(self.row_frames or {}) do
+        local it = self.all[i]
+        if dentro(fr, ges) and it then
+            if it.kind == "song" and not self.editing then
+                local o = { { text = tr("Add to playlist…"), on_tap = function() M.anadirALista({ it.song.path }) end } }
+                if v.view == "list" then
+                    o[#o + 1] = { text = tr("Remove from this playlist"), on_tap = function()
+                        Music.removeFromPlaylist(v.lista, it.song.path)
+                        self:redraw()
+                    end }
+                end
+                choose(it.song.title, o)
+            elseif it.kind == "album" then
+                choose(nombreAlbum(it.album), {
+                    { text = tr("Play"), on_tap = function()
+                        if Music.playSource("folder", it.album.path) then self:goToPlayer() end
+                    end },
+                    { text = tr("Add album to playlist…"), on_tap = function()
+                        local rutas = {}
+                        for _k, c in ipairs(Music.songsOf("folder", it.album.path)) do rutas[#rutas + 1] = c.path end
+                        M.anadirALista(rutas)
+                    end },
+                })
+            elseif it.kind == "list" then
+                local nombre = it.lista.name
+                choose(nombre, {
+                    { text = tr("Rename"), on_tap = function() M.renombrarLista(nombre, function() self:redraw() end) end },
+                    { text = tr("Delete playlist"), on_tap = function() M.eliminarLista(nombre, function() self:redraw() end) end },
+                })
+            end
+            return true
+        end
+    end
+end
+
+---------------------------------------------------------------- listas: crear, renombrar, eliminar, añadir
+
+local function avisar(t) UIManager:show(InfoMessage:new{ text = t, timeout = 3 }) end
+
+local function motivo(err, nombre)
+    if err == "exists" then return T(tr("There is already a playlist called “%1”."), nombre) end
+    if err == "name" then return tr("Type a name for the playlist.") end
+    return tr("Could not save the playlist.")
+end
+
+--- Pide un nombre (nueva lista o renombrar) y llama a hecho(nombre).
+local function pedirNombre(titulo, inicial, boton, hecho)
+    local dialog
+    dialog = InputDialog:new{
+        title = titulo,
+        input = inicial or "", input_hint = tr("Name"),
+        buttons = { {
+            { text = tr("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = boton, is_enter_default = true, callback = function()
+                local t = dialog:getInputText()
+                UIManager:close(dialog)
+                hecho(t)
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function M.nuevaLista(listo)
+    pedirNombre(tr("New playlist"), "", tr("Create"), function(t)
+        local n, err = Music.createPlaylist(t)
+        if not n then return avisar(motivo(err, Music.cleanName(t) or t)) end
+        if listo then listo(n) end
+    end)
+end
+
+function M.renombrarLista(nombre, listo)
+    pedirNombre(tr("Rename playlist"), nombre, tr("Rename"), function(t)
+        local n, err = Music.renamePlaylist(nombre, t)
+        if not n then return avisar(motivo(err, Music.cleanName(t) or t)) end
+        if listo then listo(n) end
+    end)
+end
+
+function M.eliminarLista(nombre, listo)
+    local ConfirmBox = require("ui/widget/confirmbox")
+    UIManager:show(ConfirmBox:new{
+        text = T(tr("Delete the playlist “%1”?\n\nThe songs stay in your music folder."), nombre),
+        ok_text = tr("Delete"), cancel_text = tr("Cancel"),
+        ok_callback = function()
+            if not Music.deletePlaylist(nombre) then return avisar(tr("Could not delete the playlist.")) end
+            if listo then listo() end
+        end,
+    })
+end
+
+--- Añade canciones a una lista que se elige (o a una nueva).
+function M.anadirALista(rutas)
+    local function anadir(nombre)
+        local n = Music.addToPlaylist(nombre, rutas)
+        if not n then return avisar(tr("Could not save the playlist.")) end
+        if n == 0 then return avisar(T(tr("Already in “%1”."), nombre)) end
+        avisar(n == 1 and T(tr("Added to “%1”."), nombre) or T(tr("%1 songs added to “%2”."), n, nombre))
+    end
+    local o = {}
+    for _k, l in ipairs(Music.playlists()) do
+        o[#o + 1] = { text = I.list .. "  " .. l.name, on_tap = function() anadir(l.name) end }
+    end
+    o[#o + 1] = { text = "+  " .. tr("New playlist…"), on_tap = function()
+        M.nuevaLista(function(n) anadir(n) end)
+    end }
+    choose(tr("Add to playlist"), o)
+end
+
+---------------------------------------------------------------- elegir canciones para una lista
+
+--- Todas las canciones, por páginas, con «+ Añadir» o «✓ Añadida» a la derecha: tocar la cambia
+-- en el acto (se guarda la lista). Debajo del título, la carpeta de cada una.
+local SongPicker = Screen_:extend{
+    name = "kap_elegir",
+    title = "Add songs",
+    icono_barra = "chevron.left",
+    page = 1,
+    lista = nil,   -- el nombre de la lista
+    parent = nil,  -- la pantalla de la lista (se rehace al cerrar)
+}
+
+function SongPicker:enLista()
+    local hay = {}
+    for _k, r in ipairs(Music.playlistPaths(self.lista)) do hay[r] = true end
+    return hay
+end
+
+function SongPicker:row(c, pressed)
+    local width = Screen:getWidth() - 2 * u(16)
+    local inner = width - 2 * u(12)
+    local dentro_ = self.hay[c.path]
+    local right = dentro_ and accion("✓ " .. tr("Added"), false, pressed) or accion("+ " .. tr("Add"), true, pressed)
+    local max = inner - right:getSize().w - u(16)
+    local dir = c.path:match("^(.*)/[^/]+$") or ""
+    local raiz = Music.folder()
+    local donde = dir == raiz and folderLabel() or ((dir:sub(#raiz + 2)) .. "/")
+    local left = VerticalGroup:new{ align = "left",
+        tx(c.title, 15, { semi = true, max = max }),
+        VerticalSpan:new{ width = u(2) },
+        tx(donde, 11, { color = GRAY_TEXT, max = max }),
+    }
+    return VerticalGroup:new{ align = "center",
+        FrameContainer:new{ bordersize = 0, padding = 0, padding_left = u(12), padding_right = u(12),
+            CenterContainer:new{ dimen = Geom:new{ w = inner, h = u(56) - 1 }, ends(left, right, inner) } },
+        LineWidget:new{ background = GRAY_LINE, dimen = Geom:new{ w = inner, h = 1 } } }
+end
+
+function SongPicker:build()
+    local w, h = Screen:getWidth(), Screen:getHeight()
+    self.songs = Music.allSongs()
+    self.hay = self:enLista()
+    local n = 0
+    for _k in pairs(self.hay) do n = n + 1 end
+    local head = tabHeader(self.lista, T(tr("%1 in the playlist · tap a song to add or remove it"), n))
+    local pager_h = u(44)
+    local free = h - self:topBar(w):getSize().h - head:getSize().h - u(14) - pager_h - u(16)
+    self.per_page = math.max(1, math.floor(free / u(56)))
+    self.pages = math.max(1, math.ceil(#self.songs / self.per_page))
+    self.page = math.max(1, math.min(self.page, self.pages))
+    self.row_frames = {}
+    local rows = VerticalGroup:new{ align = "center" }
+    local first = (self.page - 1) * self.per_page + 1
+    for i = first, math.min(#self.songs, first + self.per_page - 1) do
+        self.row_frames[i] = frame(self:row(self.songs[i]))
+        rows[#rows + 1] = self.row_frames[i]
+    end
+    if #self.songs == 0 then
+        rows[#rows + 1] = tx(T(tr("No MP3 files in %1"), Music.folder()), 14, { color = GRAY_TEXT })
+    end
+    local fw = w - 2 * u(24)
+    self.prev_page_frame = frame(tx(self.page > 1 and tr("‹  Previous") or " ", 13, { semi = true }))
+    self.next_page_frame = frame(tx(self.page < self.pages and tr("Next  ›") or " ", 13, { semi = true }))
+    local footer = VerticalGroup:new{ align = "center",
+        OverlapGroup:new{
+            dimen = Geom:new{ w = fw, h = pager_h },
+            LeftContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.prev_page_frame },
+            CenterContainer:new{ dimen = Geom:new{ w = fw, h = pager_h },
+                FrameContainer:new{ background = GRAY_LINE, bordersize = 0, radius = u(14), padding = 0,
+                    padding_left = u(12), padding_right = u(12), padding_top = u(5), padding_bottom = u(5),
+                    tx(T(tr("Page %1 of %2"), self.page, self.pages), 12, { semi = true }) } },
+            RightContainer:new{ dimen = Geom:new{ w = fw, h = pager_h }, self.next_page_frame },
+        },
+        VerticalSpan:new{ width = u(16) } }
+    self.head_frame = frame(head)
+    self:assemble(VerticalGroup:new{ align = "center", self.head_frame, VerticalSpan:new{ width = u(14) }, rows }, footer)
+end
+
+function SongPicker:onMusicChange() end
+
+function SongPicker:turnPage(delta)
+    local p = math.max(1, math.min(self.pages, self.page + delta))
+    if p == self.page then return end
+    self.page = p
+    self:redraw()
+end
+
+function SongPicker:deslizar(paso) self:turnPage(paso) end
+
+function SongPicker:tocar(ges)
+    if dentro(self.prev_page_frame, ges) then self:turnPage(-1) return true end
+    if dentro(self.next_page_frame, ges) then self:turnPage(1) return true end
+    for i, fr in pairs(self.row_frames or {}) do
+        local c = self.songs[i]
+        if dentro(fr, ges) and c then
+            self:repaintPart(fr, self:row(c, true))
             UIManager:scheduleIn(0.15, function()
-                Music.play(i, 0)
-                self:goToPlayer()
+                if self.closed then return end
+                local ok
+                if self.hay[c.path] then ok = Music.removeFromPlaylist(self.lista, c.path)
+                else ok = Music.addToPlaylist(self.lista, { c.path }) end
+                if not ok then avisar(tr("Could not save the playlist.")) end
+                self.hay = self:enLista()
+                self:repaintPart(fr, self:row(c))
+                -- el número de arriba
+                local n = 0
+                for _k in pairs(self.hay) do n = n + 1 end
+                self:repaintPart(self.head_frame, tabHeader(self.lista, T(tr("%1 in the playlist · tap a song to add or remove it"), n)))
             end)
             return true
         end
     end
+end
+
+function SongPicker:onCloseWidget()
+    Screen_.onCloseWidget(self)
+    if self.parent and not self.parent.closed then self.parent:redraw() end
+end
+
+function M.elegirCanciones(lista, parent)
+    UIManager:show(SongPicker:new{ lista = lista, parent = parent })
 end
 
 ---------------------------------------------------------------- radio por internet
@@ -1517,19 +2187,6 @@ local function paginar(items, alto)
     end
     if #actual > 0 then pages[#pages + 1] = actual end
     return pages
-end
-
---- La píldora de la derecha de una fila.
-local function accion(t, negra, pressed)
-    local bg = negra and BLACK or WHITE
-    if pressed then bg = negra and Blitbuffer.COLOR_GRAY_4 or GRAY_SOFT end
-    local border = negra and 0 or math.max(1, u(1.5))
-    return FrameContainer:new{
-        background = bg, bordersize = border, color = GRAY_EDGE, radius = u(18), padding = 0,
-        padding_left = u(14) - border, padding_right = u(14) - border,
-        CenterContainer:new{ dimen = Geom:new{ w = tx(t, 13, { semi = true }):getSize().w, h = u(36) - 2 * border },
-            tx(t, 13, { semi = true, color = negra and WHITE or BLACK }) },
-    }
 end
 
 function StationsEditor:actionFor(it, pressed)
@@ -2009,10 +2666,9 @@ end
 
 function WifiScreen:onCloseWidget()
     if self.servidor then self.servidor:detener() end
-    -- el Kindle puede volver a dormirse, salvo que siga sonando algo
-    if not Music.playing() then
-        os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1")
-    end
+    -- el Kindle puede volver a dormirse. Siempre: con preventScreenSaver puesto, powerd no hace
+    -- caso del botón de encendido, y la música no lo necesita (kapd aplaza la suspensión)
+    M.soltarReposo()
     Screen_.onCloseWidget(self)
 end
 
@@ -2065,7 +2721,7 @@ function About:build()
     local nombre = M.dispositivoBluetooth and M.dispositivoBluetooth()
     add(box(I.bluetooth .. "  " .. (nombre or tr("No Bluetooth connected")), 17, { color = DIM }))
     gap(6)
-    add(box(T("%1  %2 · %3", I.folder, Music.folder(), totalText()), 17, { color = DIM }))
+    add(box(T("%1  %2 · %3", I.folder, Music.folder(), totalText(Music.allSongs())), 17, { color = DIM }))
     gap(40)
     add(FrameContainer:new{
         background = CARD, bordersize = 0, radius = px(24), padding = px(20), width = w - 2 * px(24),
@@ -2305,15 +2961,17 @@ end
 
 ---------------------------------------------------------------- «Más»: ventana flotante
 
---- Una tarjeta flotante sobre la barra de pestañas con las opciones en píldoras, de dos en dos;
--- «Salir de KAP» va sola, en negro. Cada píldora se ve apretada un momento, cierra la ventana y
--- hace lo suyo; tocar fuera o ✕ la cierra. Abrir y cerrar repinta solo la zona de la tarjeta.
+--- Una tarjeta flotante sobre la barra de pestañas con las opciones en píldoras, de dos en dos y
+-- por secciones (Reproducción, Biblioteca, Kindle); «Salir de KAP» va en negro. Cada píldora se ve
+-- apretada un momento, cierra la ventana y hace lo suyo; tocar fuera o ✕ la cierra. Abrir y cerrar
+-- repinta solo la zona de la tarjeta.
 local MoreSheet = InputContainer:extend{
     name = "kap_mas",
     modal = true,
-    options = nil,  -- { { icono, texto, acción }, … }
-    salir = nil,    -- { icono, texto, acción }: la última, a todo el ancho
+    sections = nil, -- { { titulo, { { icono, texto, acción, oscura }, … } }, … }
 }
+
+local PILL_H = 46
 
 function MoreSheet:init()
     local w, h = Screen:getWidth(), Screen:getHeight()
@@ -2324,54 +2982,56 @@ function MoreSheet:init()
     }
     self.card_w = w - 2 * u(16)
     self.inner = self.card_w - 2 * u(20)
-    self.col = math.floor((self.inner - u(10)) / 2)
+    self.col = math.floor((self.inner - u(8)) / 2)
     self:build()
 end
 
-function MoreSheet:pill(o, width, pressed, dark)
+function MoreSheet:pill(o, width, pressed)
+    local dark = o[4]
     local color = dark and WHITE or BLACK
     local bg = dark and (pressed and Blitbuffer.COLOR_GRAY_5 or BLACK) or (pressed and GRAY_SOFT or GRAY_LINE)
     local label = HorizontalGroup:new{ align = "center",
         tx(o[1], 15, { color = color }), HorizontalSpan:new{ width = u(10) },
         tx(o[2], 14, { semi = true, color = color, max = width - u(18) - u(40) }) }
     return FrameContainer:new{
-        background = bg, bordersize = 0, radius = u(26), padding = 0, padding_left = u(18),
-        LeftContainer:new{ dimen = Geom:new{ w = width - u(18), h = u(52) }, label },
+        background = bg, bordersize = 0, radius = u(PILL_H / 2), padding = 0, padding_left = u(18),
+        LeftContainer:new{ dimen = Geom:new{ w = width - u(18), h = u(PILL_H) }, label },
     }
 end
 
 function MoreSheet:build()
     local w, h = Screen:getWidth(), Screen:getHeight()
-    self.frames = {}
+    self.frames, self.items = {}, {}
     self.close_frame = frame(CenterContainer:new{ dimen = Geom:new{ w = u(44), h = u(44) }, tx("✕", 18, { semi = true }) })
     local body = VerticalGroup:new{ align = "left",
-        ends(tx(tr("More"), 22, { bold = true }), self.close_frame, self.inner),
-        VerticalSpan:new{ width = u(10) } }
-    local n = #self.options
-    for i = 1, n, 2 do
-        local row = HorizontalGroup:new{ align = "center" }
-        for j = i, math.min(i + 1, n) do
-            self.frames[j] = frame(self:pill(self.options[j], self.col))
-            if j > i then row[#row + 1] = HorizontalSpan:new{ width = u(10) } end
-            row[#row + 1] = self.frames[j]
+        ends(tx(tr("More"), 22, { bold = true }), self.close_frame, self.inner) }
+    for _k, sec in ipairs(self.sections) do
+        body[#body + 1] = LeftContainer:new{ dimen = Geom:new{ w = self.inner, h = u(26) },
+            tx(sec[1]:upper(), 11, { bold = true, color = GRAY_TEXT }) }
+        local opts = sec[2]
+        for i = 1, #opts, 2 do
+            local row = HorizontalGroup:new{ align = "center" }
+            for j = i, math.min(i + 1, #opts) do
+                local n = #self.items + 1
+                self.items[n] = opts[j]
+                self.frames[n] = frame(self:pill(opts[j], self.col))
+                if j > i then row[#row + 1] = HorizontalSpan:new{ width = u(8) } end
+                row[#row + 1] = self.frames[n]
+            end
+            body[#body + 1] = row
+            body[#body + 1] = VerticalSpan:new{ width = u(8) }
         end
-        body[#body + 1] = row
-        body[#body + 1] = VerticalSpan:new{ width = u(10) }
-    end
-    if self.salir then
-        self.salir_frame = frame(self:pill(self.salir, self.inner, false, true))
-        body[#body + 1] = self.salir_frame
     end
     self.card = FrameContainer:new{
         background = WHITE, bordersize = math.max(2, u(1.5)), color = BLACK, radius = u(28),
-        padding = u(20), padding_top = u(12), width = self.card_w,
+        padding = u(20), padding_top = u(10), padding_bottom = u(12), width = self.card_w,
         body,
     }
     -- abajo, sobre la barra de pestañas
     local bottom = u(72) + math.max(1, u(1)) + u(12)
     local ch = self.card:getSize().h
     self[1] = OverlapGroup:new{ dimen = Geom:new{ w = w, h = h },
-        CenterContainer:new{ dimen = Geom:new{ w = w, h = 2 * (h - bottom) - ch }, self.card } }
+        CenterContainer:new{ dimen = Geom:new{ w = w, h = math.max(ch, 2 * (h - bottom) - ch) }, self.card } }
 end
 
 function MoreSheet:area()
@@ -2379,8 +3039,9 @@ function MoreSheet:area()
     return d and d.x and Geom:new{ x = d.x, y = d.y, w = d.w, h = d.h } or self.dimen
 end
 
-function MoreSheet:apretar(fr, o, width, dark)
-    fr[1] = self:pill(o, width, true, dark)
+function MoreSheet:apretar(n)
+    local fr, o = self.frames[n], self.items[n]
+    fr[1] = self:pill(o, self.col, true)
     local d = fr.dimen
     if d and d.x and Screen.bb then
         fr:paintTo(Screen.bb, d.x, d.y)
@@ -2393,12 +3054,8 @@ function MoreSheet:apretar(fr, o, width, dark)
 end
 
 function MoreSheet:onTap(_, ges)
-    for i, fr in ipairs(self.frames) do
-        if dentro(fr, ges) then self:apretar(fr, self.options[i], self.col) return true end
-    end
-    if self.salir_frame and dentro(self.salir_frame, ges) then
-        self:apretar(self.salir_frame, self.salir, self.inner, true)
-        return true
+    for n, fr in ipairs(self.frames) do
+        if dentro(fr, ges) then self:apretar(n) return true end
     end
     if dentro(self.close_frame, ges) or not dentro(self.card, ges) then self:onClose() end
     return true
@@ -2421,36 +3078,53 @@ function MoreSheet:onShow()
     return true
 end
 
-function M.menu(_desde)
-    local options = {}
-    local function option(sym, t, action) options[#options + 1] = { sym, t, action } end
+function M.menu(desde)
     local left = Music.sleepLeft()
-    option(I.clock, T(tr("Sleep timer · %1"), left and T("%1 min", left) or tr("off")), M.elegirTemporizador)
-    option(I.volume, T(tr("Volume · %1 %"), Music.volume()), M.elegirVolumen)
-    option(I["repeat"], T(tr("Repeat · %1"), tr(REPEAT_TEXT[Music.repeatMode()])), function()
-        local o = {}
-        for _k, m in ipairs(Music.REPEAT_MODES) do
-            o[#o + 1] = { text = T(tr("Repeat: %1"), tr(REPEAT_TEXT[m])), current = Music.repeatMode() == m,
-                on_tap = function() Music.repeatMode(m) end }
-        end
-        choose(tr("Repeat"), o)
-    end)
-    option(I.shuffle, T(tr("Shuffle · %1"), Music.shuffle() and tr("on") or tr("off")), function()
-        Music.shuffle(not Music.shuffle())
-    end)
-    option(I.go, tr("Go to minute…"), M.irAMinuto)
-    option(I.upload, tr("Songs over Wi-Fi"), M.abrirWifi)
-    option(I.network, tr("Connectivity"), M.conectividad)
-    option(I.folder, tr("Music folder…"), M.elegirCarpeta)
-    option(I.stop, tr("Stop the music"), function() Music.stop() end)
-    option(I.language, T(tr("Language · %1"), Idioma.setting() == "auto" and tr("Auto") or M.nombreIdioma(Idioma.setting())), M.elegirIdioma)
-    option(I.info, tr("About KAP"), function() UIManager:show(M.About:new{}) end)
-    UIManager:show(MoreSheet:new{ options = options,
-        salir = { I.exit, tr("Exit KAP"), function() M.salir() end } })
+    local reproduccion = {
+        { I.clock, T(tr("Sleep timer · %1"), left and T("%1 min", left) or tr("off")), M.elegirTemporizador },
+        { I.volume, T(tr("Volume · %1 %"), Music.volume()), M.elegirVolumen },
+        { I["repeat"], T(tr("Repeat · %1"), tr(REPEAT_TEXT[Music.repeatMode()])), function()
+            local o = {}
+            for _k, m in ipairs(Music.REPEAT_MODES) do
+                o[#o + 1] = { text = T(tr("Repeat: %1"), tr(REPEAT_TEXT[m])), current = Music.repeatMode() == m,
+                    on_tap = function() Music.repeatMode(m) end }
+            end
+            choose(tr("Repeat"), o)
+        end },
+        { I.shuffle, T(tr("Shuffle · %1"), Music.shuffle() and tr("on") or tr("off")), function()
+            Music.shuffle(not Music.shuffle())
+        end },
+        { I.go, tr("Go to minute…"), M.irAMinuto },
+        { I.stop, tr("Stop the music"), function() Music.stop() end },
+    }
+    local biblioteca = {
+        { I.list, tr("Playlists"), function()
+            local top = UIManager:getNthTopWidget()
+            M.irA("songs", top and top.tab and top or desde, { view = "lists" })
+        end },
+        { I.music, T(tr("Album covers · %1"), M.portadas() and tr("on") or tr("off")), M.cambiarPortadas },
+        { I.folder, tr("Music folder…"), M.elegirCarpeta },
+        { I.upload, tr("Songs over Wi-Fi"), M.abrirWifi },
+    }
+    local kindle = {
+        { I.network, tr("Connectivity"), M.conectividad },
+        { I.language, T(tr("Language · %1"), Idioma.setting() == "auto" and tr("Auto") or M.nombreIdioma(Idioma.setting())), M.elegirIdioma },
+        { I.info, tr("About KAP"), function() UIManager:show(M.About:new{}) end },
+        { I.exit, tr("Exit KAP"), function() M.salir() end, true },
+    }
+    UIManager:show(MoreSheet:new{ sections = {
+        { tr("Playback"), reproduccion }, { tr("Library"), biblioteca }, { tr("Kindle"), kindle } } })
+end
+
+--- Quita el «no dormir» (preventScreenSaver) que deja la pantalla de Wi-Fi: con él puesto, el
+-- botón de encendido no apaga la pantalla. Se llama al cerrar esa pantalla, al abrir y al salir.
+function M.soltarReposo()
+    os.execute("lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1")
 end
 
 --- Abre KAP: el reproductor si hay una canción cargada (o la última que sonó); si no, la lista.
 function M.open()
+    M.soltarReposo()
     Music.songs(true)
     Music.loadLast()
     if Music.current() then
@@ -2462,6 +3136,7 @@ end
 
 --- Sale de KAP: detiene la música, guarda y cierra todas sus pantallas (UIManager termina).
 function M.salir()
+    M.soltarReposo()
     Music.shutdown()
     G_reader_settings:flush()
     for _k = 1, 10 do
