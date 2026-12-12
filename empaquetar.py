@@ -6,6 +6,7 @@ El zip tiene lo que se copia al Kindle por USB, con la misma estructura que su u
     kap/          → /mnt/us/kap        (programas, app, emisoras, instalar.sh, sistema/kapd.conf)
     documents/    → /mnt/us/documents  (KAP.sh, KAP Installer.sh)
     INSTALAR.md   las instrucciones (INSTALL.md en inglés)
+En el repositorio arma además KAP-Native-<fecha>.zip (la app con LVGL, opcional; ver nativo()).
 Antes, compilar lo que haya cambiado (ver INSTALAR.md, «Compilar desde el código»).
 """
 import datetime
@@ -61,6 +62,40 @@ def main():
         z.write(os.path.join(AQUI, "INSTALAR.md"), "INSTALAR.md")
         z.write(os.path.join(AQUI, "INSTALL.md"), "INSTALL.md")
         # para comprobar en el Kindle: cd /mnt/us && md5sum -c MD5SUMS (las rutas son las del zip)
+        z.writestr("MD5SUMS", "".join("%s  %s\n" % (m, r) for r, _, m in lista))
+    for r, n, _ in lista:
+        print("%9d  %s" % (n, r))
+    print(destino, os.path.getsize(destino), "bytes,", len(lista), "archivos")
+    nativo()
+
+
+def nativo():
+    """KAP-Native-<fecha>.zip: la app con LVGL (kap-native/install), aparte porque es opcional.
+    kap/native/ → /mnt/us/kap/native, documents/KAP Native.sh → /mnt/us/documents. Solo en el
+    repositorio, donde está kap-native/."""
+    base = os.path.join(AQUI, "kap-native")
+    ins = os.path.join(base, "install")
+    if not os.path.isdir(ins):
+        return
+    for f in ("kap/native/kap-native", "kap/native/kap-native.sh", "documents/KAP Native.sh"):
+        if not os.path.isfile(os.path.join(ins, f)):
+            raise SystemExit("KAP Native: falta " + f)
+    destino = os.path.join(SALIDA, "KAP-Native-%s.zip" % datetime.date.today().isoformat())
+    lista = []
+    with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
+        for raiz, _, archivos in os.walk(ins):
+            for a in sorted(archivos):
+                ruta = os.path.join(raiz, a)
+                rel = os.path.relpath(ruta, ins).replace(os.sep, "/")
+                info = zipfile.ZipInfo.from_file(ruta, rel)
+                if rel == "kap/native/kap-native" or rel.endswith(".sh"):
+                    info.external_attr = 0o755 << 16
+                with open(ruta, "rb") as f:
+                    datos = f.read()
+                z.writestr(info, datos, zipfile.ZIP_DEFLATED)
+                lista.append((rel, len(datos), hashlib.md5(datos).hexdigest()))
+        z.write(os.path.join(base, "README.md"), "README-KAP-Native.md")
+        z.write(os.path.join(base, "README.es.md"), "README-KAP-Native.es.md")
         z.writestr("MD5SUMS", "".join("%s  %s\n" % (m, r) for r, _, m in lista))
     for r, n, _ in lista:
         print("%9d  %s" % (n, r))
