@@ -10,6 +10,7 @@ En el repositorio arma además KAP-Native-<fecha>.zip (la app con LVGL, opcional
 Antes, compilar lo que haya cambiado (ver INSTALAR.md, «Compilar desde el código»).
 """
 import datetime
+import sys
 import hashlib
 import os
 import zipfile
@@ -17,10 +18,14 @@ import zipfile
 AQUI = os.path.dirname(os.path.abspath(__file__))
 SALIDA = os.path.join(AQUI, "salida")
 LANZADORES = ["KAP.sh", "KAP Installer.sh"]
+# la versión: la fecha de hoy, o la que se pase con --version 2026.12.12b. La etiqueta del release
+# en GitHub tiene que ser «v» + esta versión: actualizar.sh compara las dos.
+VERSION = sys.argv[sys.argv.index("--version") + 1] if "--version" in sys.argv else datetime.date.today().strftime("%Y.%m.%d")
+FECHA = VERSION.replace(".", "-")
 # lo que no puede faltar (si falta, el paquete no se arma)
 NECESARIOS = ["bin/kapd", "bin/kap-menu", "bin/kap-mp3dec", "bin/kap-aacdec",
               "bin/kap-play.sh", "bin/kap-radio.sh", "kap.sh", "kap-menu.sh",
-              "instalar.sh", "emisoras-sugeridas.txt", "sistema/kapd.conf", "app/kap_app.lua", "app/bsh_arranque.lua"]
+              "instalar.sh", "actualizar.sh", "emisoras-sugeridas.txt", "sistema/kapd.conf", "app/kap_app.lua", "app/bsh_arranque.lua"]
 # lo que se genera en el Kindle y no debe viajar
 IGNORAR = (".log", ".estado", ".old", ".anterior", ".pyc")
 # lo del usuario en el Kindle: su lista de emisoras y su idioma (una actualización no los pisa)
@@ -34,7 +39,7 @@ def main():
     if faltan:
         raise SystemExit("faltan: " + ", ".join(faltan))
     os.makedirs(SALIDA, exist_ok=True)
-    destino = os.path.join(SALIDA, "KAP-%s.zip" % datetime.date.today().isoformat())
+    destino = os.path.join(SALIDA, "KAP-%s.zip" % FECHA)
     lista = []
     with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
         for raiz, _, archivos in os.walk(kap):
@@ -53,6 +58,9 @@ def main():
                     datos = f.read()
                 z.writestr(info, datos, zipfile.ZIP_DEFLATED)
                 lista.append((rel, len(datos), hashlib.md5(datos).hexdigest()))
+        # la versión instalada (actualizar.sh la compara con la última de GitHub)
+        z.writestr("kap/VERSION", VERSION + "\n")
+        lista.append(("kap/VERSION", len(VERSION) + 1, hashlib.md5((VERSION + "\n").encode()).hexdigest()))
         for a in LANZADORES:
             ruta = os.path.join(AQUI, "documents", a)
             z.write(ruta, "documents/" + a)
@@ -66,6 +74,7 @@ def main():
     for r, n, _ in lista:
         print("%9d  %s" % (n, r))
     print(destino, os.path.getsize(destino), "bytes,", len(lista), "archivos")
+    print("versión %s: la etiqueta del release debe ser v%s" % (VERSION, VERSION))
     nativo()
 
 
@@ -80,7 +89,7 @@ def nativo():
     for f in ("kap/native/kap-native", "kap/native/kap-native.sh", "documents/KAP Native.sh"):
         if not os.path.isfile(os.path.join(ins, f)):
             raise SystemExit("KAP Native: falta " + f)
-    destino = os.path.join(SALIDA, "KAP-Native-%s.zip" % datetime.date.today().isoformat())
+    destino = os.path.join(SALIDA, "KAP-Native-%s.zip" % FECHA)
     lista = []
     with zipfile.ZipFile(destino, "w", zipfile.ZIP_DEFLATED) as z:
         for raiz, _, archivos in os.walk(ins):

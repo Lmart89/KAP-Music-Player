@@ -105,8 +105,21 @@ If there are errors nothing is installed, and it says why.
 
 ## Update
 
-Same as installing: copy the new package over the old one (steps 2 and 3) and tap "KAP Installer".
-Only what changed is restarted.
+**Over Wi-Fi (from version 2026.12.13 on):** with Wi-Fi on, tap **"KAP Installer"**. It asks
+GitHub for the latest release and, if it is newer than the installed one (`kap/VERSION`), downloads
+it with `curl`, checks every file against its `MD5SUMS` and installs it. In KAP Native the same is
+in **More → About KAP → Check for updates**; the app reopens itself afterwards.
+
+- Only the parts you already have are updated: KAP Native only if `kap/native` exists, the
+  KOReader app only if `kap/app` exists. Your stations, playlists, language, logos and settings,
+  and the `KAP.sh` launcher, are never touched.
+- The files it replaces are saved first in `kap/anterior.tgz`.
+- With no internet, "KAP Installer" just installs from the files on the Kindle, as before.
+- Log: `kap/actualizar.log`. From SSH: `sh /mnt/us/kap/actualizar.sh --check` (only look) or
+  `sh /mnt/us/kap/actualizar.sh` (update).
+
+**Over USB:** same as installing: copy the new package over the old one (steps 2 and 3) and tap
+"KAP Installer". Only what changed is restarted.
 
 Over SSH, to change a single program: copy it to `/mnt/us/kap/bin/` and run
 `sh /mnt/us/kap/instalar.sh`. (With the KAP app open, KAP relaunches kapd as soon as it exits:

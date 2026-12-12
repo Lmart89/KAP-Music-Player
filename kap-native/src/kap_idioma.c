@@ -78,6 +78,9 @@ void reiniciar_app(void) {
     ssize_t n = readlink("/proc/self/exe", r, sizeof r - 1);
     if (n <= 0) return;
     r[n] = 0;
+    /* tras actualizar, el programa viejo quedó borrado: se abre el nuevo, en la misma ruta */
+    char *b = strstr(r, " (deleted)");
+    if (b && !b[10]) *b = 0;
     for (int fd = 3; fd < 1024; fd++) {
         int fl = fcntl(fd, F_GETFD);
         if (fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);

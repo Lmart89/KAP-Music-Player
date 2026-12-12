@@ -107,8 +107,13 @@ That's it. KAP now starts every time the Kindle starts.
 The full report is saved to `kap/instalar.log`.
 
 - **Check without changing anything:** `sh /mnt/us/kap/instalar.sh --check`
-- **Update:** copy the new `kap` folder over the old one and tap *KAP Installer* again. Your
-  settings, last song, language, radio stations and playlists are kept.
+- **Update over Wi-Fi (from 2026.12.13):** with Wi-Fi on, tap *KAP Installer*, or in KAP Native
+  *More → About KAP → Check for updates*. It downloads the latest release from GitHub, checks it
+  and installs it. Your settings, last song, language, radio stations and playlists are kept.
+- **First time, on a Kindle with an older KAP and no PC at hand:** open KOReader's
+  *Terminal emulator* (Tools menu) and type, in one line:
+  `cd /mnt/us/kap && curl -fLO https://github.com/Lmart89/KAP-Music-Player/releases/latest/download/actualizar.sh && sh actualizar.sh`
+- **Update over USB:** copy the new `kap` folder over the old one and tap *KAP Installer* again.
 - **Uninstall:** `sh /mnt/us/kap/instalar.sh --remove` stops KAP and removes the boot task.
   Then delete the `kap` folder and the two launchers by USB. Your music is not touched.
 

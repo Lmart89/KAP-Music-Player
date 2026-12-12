@@ -19,6 +19,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "kap_comun.h"
 
@@ -699,6 +700,81 @@ static void fila_info(lv_obj_t *t, int y, const char *sim, const char *txt) {
     lv_obj_align(f, LV_ALIGN_TOP_MID, 0, U(y));
 }
 
+/* ------------------------------------------------------------------ */
+/* Actualizar desde GitHub (kap/actualizar.sh, en segundo plano)        */
+/* ------------------------------------------------------------------ */
+
+#define ACT_SH "/mnt/us/kap/actualizar.sh"
+#define ACT_RC "/var/tmp/kap-act.rc"
+/* 0 nada · 1 buscando · 2 hay una nueva · 3 instalando · 4 al día · 5 sin internet · 6 falló */
+static int act_estado;
+static char act_nueva[32];
+static lv_obj_t *act_boton, *act_etq;
+static lv_timer_t *act_timer;
+
+static void act_pintar(void) {
+    if (!act_etq) return;
+    char b[96];
+    const char *t;
+    switch (act_estado) {
+    case 1: t = tr("Checking for updates…"); break;
+    case 2: snprintf(b, sizeof b, tr("Install version %s"), act_nueva); t = b; break;
+    case 3: t = tr("Installing… KAP will reopen"); break;
+    case 4: t = tr("KAP is up to date"); break;
+    case 5: t = tr("No internet: turn on Wi-Fi"); break;
+    case 6: t = tr("The update failed: see kap/actualizar.log"); break;
+    default: t = tr("Check for updates"); break;
+    }
+    lv_label_set_text(act_etq, t);
+    int oscura = act_estado == 2;
+    lv_obj_set_style_bg_color(act_boton, oscura ? NEGRO : BLANCO, 0);
+    lv_obj_set_style_text_color(act_etq, oscura ? BLANCO : NEGRO, 0);
+}
+
+static void act_olvidar(lv_event_t *e) { (void)e; act_boton = act_etq = NULL; }
+
+static void act_vigilar(lv_timer_t *tm) {
+    (void)tm;
+    FILE *f = fopen(ACT_RC, "r");
+    if (!f) return;               /* todavía corre */
+    int rc = -1;
+    if (fscanf(f, "%d", &rc) != 1) rc = -1;
+    fclose(f);
+    unlink(ACT_RC);
+    lv_timer_delete(act_timer);
+    act_timer = NULL;
+    if (act_estado == 1) {
+        act_estado = rc == 11 ? 2 : rc == 10 ? 4 : rc == 20 ? 5 : 6;
+        if (rc == 11) {
+            leer_linea("sed -n 's/^  latest: *//p' /mnt/us/kap/actualizar.log", act_nueva, sizeof act_nueva);
+            if (!*act_nueva) strcpy(act_nueva, "?");
+        }
+    } else if (rc == 0) {
+        reiniciar_app();          /* el programa nuevo ya está en su sitio */
+        act_estado = 0;
+    } else {
+        act_estado = rc == 20 ? 5 : 6;
+    }
+    act_pintar();
+}
+
+static void act_correr(const char *opcion) {
+    char orden[256];
+    unlink(ACT_RC);
+    snprintf(orden, sizeof orden, "(sh " ACT_SH " %s >/dev/null 2>&1; echo $? >" ACT_RC ".tmp; mv " ACT_RC ".tmp " ACT_RC
+             ") </dev/null >/dev/null 2>&1 &", opcion);
+    if (system(orden) != 0) { act_estado = 6; return; }
+    act_timer = lv_timer_create(act_vigilar, 700, NULL);
+}
+
+static void al_actualizar(lv_event_t *e) {
+    (void)e;
+    if (act_estado == 1 || act_estado == 3) return;   /* ya corre */
+    if (act_estado == 2) { act_estado = 3; act_correr(""); }
+    else { act_estado = 1; act_correr("--check"); }
+    act_pintar();
+}
+
 static void acerca(void) {
     static const lv_font_t *f_logo, *f_nombre;
     static void *sim;
@@ -708,7 +784,7 @@ static void acerca(void) {
         if (!sim) sim = leer_archivo("symbols.ttf", &n);
         f_logo = sim ? lv_tiny_ttf_create_data(sim, n, U(84)) : f_titulo;
     }
-    lv_obj_t *t = tarjeta(990);
+    lv_obj_t *t = tarjeta(1170);
     titulo(t, "About KAP");
 
     lv_obj_t *logo = caja(t, (1008 - 6 - 168) / 2, 120, 168, 168);
@@ -724,15 +800,28 @@ static void acerca(void) {
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(l, LV_ALIGN_TOP_MID, 0, U(376));
 
-    char bt[128];
+    char bt[128], ver[64], vtxt[96];
+    leer_linea("cat /mnt/us/kap/VERSION 2>/dev/null", ver, sizeof ver);
+    snprintf(vtxt, sizeof vtxt, tr("Version %s"), *ver ? ver : "?");
+    fila_info(t, 468, S_INFO, vtxt);
     leer_linea("lipc-get-prop com.lab126.btfd BTconnectedDevName 2>/dev/null", bt, sizeof bt);
-    fila_info(t, 500, "", *bt ? bt : tr("No Bluetooth connected"));
-    fila_info(t, 552, S_CARPETA, *st.folder ? st.folder : "/mnt/us/music");
+    fila_info(t, 520,"", *bt ? bt : tr("No Bluetooth connected"));
+    fila_info(t, 572, S_CARPETA, *st.folder ? st.folder : "/mnt/us/music");
+
+    /* actualizar desde GitHub */
+    act_boton = boton(t, 40, 640, 1008 - 6 - 80, 88, -1, BLANCO, al_actualizar, NULL);
+    lv_obj_set_style_border_width(act_boton, U(3), 0);
+    lv_obj_set_style_border_color(act_boton, NEGRO, 0);
+    act_etq = texto(act_boton, f_pild, NEGRO, "");
+    lv_obj_center(act_etq);
+    lv_obj_add_event_cb(act_boton, act_olvidar, LV_EVENT_DELETE, NULL);
+    if (act_estado >= 4) act_estado = 0;   /* un resultado viejo no se queda */
+    act_pintar();
 
     /* créditos: una columna que se acomoda sola */
     lv_obj_t *c = lv_obj_create(t);
     lv_obj_remove_style_all(c);
-    lv_obj_set_pos(c, U(32), U(628));
+    lv_obj_set_pos(c, U(32), U(756));
     lv_obj_set_size(c, U(1008 - 6 - 64), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(c, GRIS_CLARO, 0);
@@ -747,6 +836,7 @@ static void acerca(void) {
         "MP3: minimp3, by lieff (CC0).",
         "AAC radio: FAAD2 2.11.4 (GPL v2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com",
         "Fonts: Inter (SIL OFL 1.1) and Nerd Fonts symbols (MIT).",
+        "Cross-compiled for the Kindle with Zig. Thank you!",
     };
     for (size_t i = 0; i < sizeof cred / sizeof *cred; i++) {
         l = texto(c, f_dato, NEGRO, cred[i]);

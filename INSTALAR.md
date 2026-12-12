@@ -107,8 +107,21 @@ Si hay errores no se instala nada y se dice por qué.
 
 ## Actualizar
 
-Lo mismo que instalar: copiar el paquete nuevo encima (pasos 2 y 3) y tocar «KAP Installer».
-Reinicia solo lo que cambió.
+**Por Wi-Fi (desde la versión 2026.12.13):** con el Wi-Fi encendido, toca **«KAP Installer»**.
+Pregunta a GitHub cuál es la última versión y, si es más nueva que la instalada (`kap/VERSION`), la
+descarga con `curl`, comprueba cada archivo con su `MD5SUMS` y la instala. En KAP Native lo mismo
+está en **Más → Acerca de KAP → Buscar actualizaciones**; la app se vuelve a abrir sola al terminar.
+
+- Solo se actualiza lo que ya tienes: KAP Native solo si existe `kap/native`, la app de KOReader
+  solo si existe `kap/app`. Tus emisoras, listas, idioma, logos y ajustes, y el lanzador `KAP.sh`,
+  no se tocan nunca.
+- Los archivos que reemplaza se guardan antes en `kap/anterior.tgz`.
+- Sin internet, «KAP Installer» solo instala con los archivos que ya están en el Kindle, como antes.
+- Registro: `kap/actualizar.log`. Por SSH: `sh /mnt/us/kap/actualizar.sh --check` (solo mirar) o
+  `sh /mnt/us/kap/actualizar.sh` (actualizar).
+
+**Por USB:** lo mismo que instalar: copiar el paquete nuevo encima (pasos 2 y 3) y tocar
+«KAP Installer». Reinicia solo lo que cambió.
 
 Por SSH, para cambiar un solo programa: copiarlo a `/mnt/us/kap/bin/` y correr
 `sh /mnt/us/kap/instalar.sh`. (Con la app KAP abierta, KAP vuelve a lanzar kapd en cuanto se
