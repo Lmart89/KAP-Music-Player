@@ -48,7 +48,8 @@ and you can switch between them at any time.
 | Station logos | No | **Yes:** put an image in `/mnt/us/kap/logos/` named after the station |
 | Tapping a song | Opens *Playing* | **Stays on the list**, so you can pick another song while it plays |
 | *Play* / *Shuffle* in the song lists | Start the list and open *Playing* | **Work in place:** *Play* becomes *Pause* and *Resume*; *Shuffle* is an on/off switch |
-| Closing | *More → Exit KAP* | *More → Exit KAP*, or the power button. Closes by itself after 15 minutes without touches |
+| Closing | *More → Exit KAP* | *More → Exit KAP*. Closes by itself after 15 minutes without touches |
+| Cover / power button | The Kindle sleeps, the music goes on | The Kindle sleeps and KAP shows its own sleep screen (the song and "the music keeps playing"); the music goes on. Opening the cover brings KAP back where it was |
 | Languages | English and Spanish | English and Spanish (the same `lang` setting) |
 
 Closing either app does **not** stop the music: kapd keeps playing.

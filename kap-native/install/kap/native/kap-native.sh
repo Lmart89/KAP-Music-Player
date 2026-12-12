@@ -32,7 +32,10 @@ if pidof awesome >/dev/null 2>&1; then
         killall -STOP cvm 2>/dev/null && CVM_STOPPED="yes"
     fi
 fi
-lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
+# No preventScreenSaver: the Kindle sleeps as usual (cover, power button, timeout). The app
+# listens to powerd, draws its own sleep screen and stays open; kapd keeps the music playing.
+# Older versions set it: clear it in case one was left behind.
+lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
 usleep 400000 2>/dev/null || sleep 1
 
 # Local time: musl doesn't read /etc/localtime; POSIX TZ (sign inverted)

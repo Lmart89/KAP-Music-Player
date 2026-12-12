@@ -759,6 +759,69 @@ void ir_pestana(int n) {
 
 static void al_ir(lv_event_t *e) { ir_pestana((int)(intptr_t)lv_event_get_user_data(e)); }
 
+/* ------------------------------------------------------------------ */
+/* Pantalla de reposo: con la tapa cerrada la tinta la conserva         */
+/* ------------------------------------------------------------------ */
+
+void kp_limpiar(void);
+static lv_obj_t *reposo;
+
+static void repintar_todo(lv_timer_t *t) {
+    (void)t;
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    kp_limpiar();
+}
+
+void kapb_dormir(int si) {
+    if (si) {
+        if (reposo) return;
+        reposo = caja(lv_layer_sys(), 0, 0, 1072, 1448);
+        lv_obj_set_style_bg_opa(reposo, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(reposo, BLANCO, 0);
+        lv_obj_t *logo = caja(reposo, (1072 - 220) / 2, 380, 220, 220);
+        lv_obj_set_style_radius(logo, U(52), 0);
+        lv_obj_set_style_bg_opa(logo, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(logo, NEGRO, 0);
+        lv_obj_center(icono(logo, IC_NOTA, 220, 220, BLANCO));
+        lv_obj_t *l = texto(reposo, f_can_titulo, NEGRO, "KAP");
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, U(640));
+        /* lo que suena: la emisora o el nombre del archivo */
+        char nom[256] = "";
+        if (st.radio && *st.station) snprintf(nom, sizeof nom, "%s", st.station);
+        else if (*st.path) {
+            const char *b = strrchr(st.path, '/');
+            snprintf(nom, sizeof nom, "%s", b ? b + 1 : st.path);
+            char *pto = strrchr(nom, '.');
+            if (pto) *pto = 0;
+        }
+        if (*nom) {
+            l = texto(reposo, f_fila_s, NEGRO, "");
+            lv_label_set_text(l, nom);
+            lv_obj_set_width(l, U(900));
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_height(l, lv_font_get_line_height(f_fila_s) * 2);
+            lv_obj_align(l, LV_ALIGN_TOP_MID, 0, U(740));
+        }
+        l = texto(reposo, f_sub, GRIS_TEXTO, sonando_ahora() ? "The music keeps playing." : "Paused.");
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, U(860));
+        l = texto(reposo, f_dato, GRIS_TEXTO, "Open the cover or press the power button to continue.");
+        lv_obj_set_width(l, U(900));
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(l, LV_ALIGN_TOP_MID, 0, U(1250));
+        kp_limpiar();
+    } else {
+        if (!reposo) return;
+        lv_obj_delete(reposo);
+        reposo = NULL;
+        repintar_todo(NULL);
+        /* otra vez al rato, por si algo del Kindle pintó encima al despertar */
+        lv_timer_t *t = lv_timer_create(repintar_todo, 1500, NULL);
+        lv_timer_set_repeat_count(t, 1);
+    }
+}
+
 void kapb_crear(void (*al_salir)(lv_event_t *)) {
     salir_cb = al_salir;
     ancho = lv_display_get_horizontal_resolution(lv_display_get_default());

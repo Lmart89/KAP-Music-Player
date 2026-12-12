@@ -37,6 +37,79 @@ static int fd_tactil = -1;
 static volatile sig_atomic_t terminar = 0;
 static void al_senal(int s) { (void)s; terminar = 1; }
 
+/* ------------------------------------------------------------------ */
+/* powerd: la pantalla se apaga y se enciende                           */
+/* ------------------------------------------------------------------ */
+/* Como KOReader: con la interfaz del Kindle en pausa (awesome detenido), la app recibe de powerd
+   goingToScreenSaver (tapa cerrada: fuente 4; botón: 2; reposo) y pinta su propia pantalla de
+   reposo; con outOfScreenSaver la quita y repinta. La app sigue abierta todo el tiempo: cerrarla
+   en ese momento (y despertar a awesome con el Kindle a medio dormir) colgaba el Kindle. La
+   música no se corta: kapd aplaza la suspensión mientras suena. El fd va en ent[n_ent], fuera
+   del recorrido de los botones. */
+static int fd_powerd = -1;
+static pid_t pid_powerd = -1;
+static int dormido = 0;
+static char pbuf[256];
+static size_t plen = 0;
+
+__attribute__((unused)) static void escuchar_powerd(void) {
+    int t[2];
+    if (n_ent >= MAX_ENT || pipe(t) < 0) return;
+    pid_t p = fork();
+    if (p == 0) {
+        setpgid(0, 0);
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 2); }
+        dup2(t[1], 1);
+        close(t[0]);
+        close(t[1]);
+        execl("/bin/sh", "sh", "-c",
+              "exec lipc-wait-event -m com.lab126.powerd goingToScreenSaver,outOfScreenSaver", (char *)NULL);
+        _exit(127);
+    }
+    close(t[1]);
+    if (p < 0) { close(t[0]); return; }
+    setpgid(p, p);
+    fcntl(t[0], F_SETFL, O_NONBLOCK);
+    fcntl(t[0], F_SETFD, FD_CLOEXEC);
+    fd_powerd = t[0];
+    pid_powerd = p;
+    ent[n_ent].fd = fd_powerd;
+    ent[n_ent].events = POLLIN;
+    es_tactil[n_ent] = 0;
+}
+
+static void evento_powerd(const char *l);
+
+static void leer_powerd(void) {
+    for (;;) {
+        ssize_t n = read(fd_powerd, pbuf + plen, sizeof pbuf - 1 - plen);
+        if (n <= 0) {
+            if (n == 0) {   /* lipc-wait-event terminó: dejar de escucharlo */
+                close(fd_powerd);
+                fd_powerd = -1;
+            }
+            return;
+        }
+        plen += (size_t)n;
+        pbuf[plen] = 0;
+        char *ini = pbuf, *fin;
+        while ((fin = strchr(ini, '\n'))) {
+            *fin = 0;
+            evento_powerd(ini);
+            ini = fin + 1;
+        }
+        plen = strlen(ini);
+        memmove(pbuf, ini, plen + 1);
+        if (plen >= sizeof pbuf - 1) plen = 0;
+    }
+}
+
+static void dejar_powerd(void) {
+    if (pid_powerd > 0) kill(-pid_powerd, SIGTERM);
+    if (fd_powerd >= 0) close(fd_powerd);
+}
+
 #define BIT(arr, n) ((arr[(n) / (8 * sizeof(long))] >> ((n) % (8 * sizeof(long)))) & 1)
 
 static void abrir_entradas(void) {
@@ -227,6 +300,10 @@ static int leer_botones(void) {
         if (es_tactil[i] || !(ent[i].revents & POLLIN)) continue;
         while (read(ent[i].fd, &ev, sizeof ev) == sizeof ev) {
             if (ev.type != EV_KEY || ev.value == 2) continue; /* 2 = autorrepetición */
+            /* El botón de encendido (y la tapa) son de powerd: la app sigue abierta y pinta su
+               pantalla de reposo (escuchar_powerd). En el PW3/PW4 (táctil) ningún otro botón
+               la cierra: se sale con Más → Salir de KAP. */
+            if (fd_powerd >= 0 && (ev.code == KEY_POWER || fd_tactil >= 0)) continue;
             uint32_t t = traducir(ev.code);
             if (t) encolar(t, ev.value == 1);
             else if (ev.value == 1) {
@@ -264,6 +341,27 @@ static void al_deslizar(lv_event_t *e) {
 }
 
 static void al_salir(lv_event_t *e) { (void)e; terminar = 1; }
+
+#ifdef KAPBOCETO
+void kapb_dormir(int si);   /* kap_boceto.c */
+#endif
+
+static void evento_powerd(const char *l) {
+    fprintf(stderr, "powerd: %s\n", l);
+    if (!strncmp(l, "goingToScreenSaver", 18) && !dormido) {
+#ifdef KAPBOCETO
+        kapb_dormir(1);
+#endif
+        lv_refr_now(NULL);   /* se pinta ya, una vez; mientras duerme no se refresca nada */
+        dormido = 1;
+    } else if (!strncmp(l, "outOfScreenSaver", 16) && dormido) {
+        dormido = 0;
+#ifdef KAPBOCETO
+        kapb_dormir(0);
+#endif
+        lv_display_trigger_activity(NULL);   /* el cierre por inactividad cuenta desde ahora */
+    }
+}
 
 static lv_font_t *cargar_ttf(const char *ruta, int tam) {
     FILE *f = fopen(ruta, "rb");
@@ -454,6 +552,9 @@ int main(void) {
     if (!disp) return 1;
 
     abrir_entradas();
+#ifdef KAPBOCETO
+    escuchar_powerd();
+#endif
     lv_indev_t *tactil = NULL;
     if (fd_tactil >= 0) {
         tactil = crear_tactil();
@@ -485,9 +586,20 @@ int main(void) {
     poner_info();
 
     while (!terminar) {
-        uint32_t espera = lv_timer_handler();
+        /* dormida: nada se repinta ni se cierra; solo se espera a powerd (sin despertar) */
+        uint32_t espera = dormido ? 0 : lv_timer_handler();
         if (espera > 200) espera = 200;
-        if (poll(ent, n_ent, (int)espera) > 0) {
+        int n_poll = n_ent + (fd_powerd >= 0);
+        if (poll(ent, n_poll, dormido ? -1 : (int)espera) > 0) {
+            if (fd_powerd >= 0 && (ent[n_ent].revents & (POLLIN | POLLHUP))) leer_powerd();
+            if (dormido) {
+                /* los toques y botones con la tapa cerrada no cuentan */
+                struct input_event basura;
+                for (int i = 0; i < n_ent; i++)
+                    if (ent[i].revents & POLLIN)
+                        while (read(ent[i].fd, &basura, sizeof basura) == sizeof basura) {}
+                continue;
+            }
             if (leer_botones()) break;
             if (cola_ini != cola_fin) lv_indev_read(teclado);
             /* leer el toque ya (si no, poll despertaría en vacío hasta que
@@ -513,6 +625,7 @@ int main(void) {
 #ifdef CONSOLA
     consola_salir();  /* reanuda lo que se pausó desde la consola */
 #endif
+    dejar_powerd();
     soltar_botones();
     kp_cerrar();
     return 0;

@@ -48,7 +48,8 @@ puedes pasar de una a otra cuando quieras.
 | Logos de emisoras | No | **Sí:** pon una imagen en `/mnt/us/kap/logos/` con el nombre de la emisora |
 | Tocar una canción | Abre *Sonando* | **Te quedas en la lista**, para elegir otra mientras suena |
 | *Tocar* / *Aleatorio* en las listas | Empiezan la lista y abren *Sonando* | **Actúan ahí mismo:** *Tocar* pasa a *Pausa* y *Seguir*; *Aleatorio* se enciende y se apaga |
-| Cerrar | *Más → Salir de KAP* | *Más → Salir de KAP*, o el botón de encendido. Se cierra sola tras 15 minutos sin tocarla |
+| Cerrar | *Más → Salir de KAP* | *Más → Salir de KAP*. Se cierra sola tras 15 minutos sin tocarla |
+| Tapa / botón de encendido | El Kindle se duerme y la música sigue | El Kindle se duerme y KAP muestra su propia pantalla de reposo (la canción y «la música sigue sonando»); la música sigue. Al abrir la tapa KAP vuelve donde estaba |
 | Idiomas | Inglés y español | Inglés y español (el mismo ajuste `lang`) |
 
 Cerrar cualquiera de las dos **no** detiene la música: kapd sigue sonando.
