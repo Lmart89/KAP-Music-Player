@@ -7,6 +7,7 @@
 #
 # Requisitos: Kindle con jailbreak (firmware 5.x, hard-float, probado en el PW4 5.18.1.1.1) y
 # los archivos ya copiados: la carpeta kap en /mnt/us/kap y los lanzadores en /mnt/us/documents.
+# La app puede ser la de KOReader (kap.sh + app/), KAP Native (native/, sin KOReader) o las dos.
 #
 # Qué hace:
 #  1. Revisa el Kindle: lo que KAP necesita del sistema (lipc, GStreamer 0.10 con mixersink).
@@ -89,7 +90,7 @@ if [ "$MODO" = "quitar" ]; then
     else
         bien "autostart was not installed"
     fi
-    decir "Done. The files are still in $DIR and in /mnt/us/documents (KAP.sh and"
+    decir "Done. The files are still in $DIR and in /mnt/us/documents (the KAP launchers and"
     decir "KAP Installer.sh): delete them over USB if you no longer want KAP. Your music is not touched."
     exit $ERRORES
 fi
@@ -108,22 +109,44 @@ if command -v fbset >/dev/null 2>&1 && fbset 2>/dev/null | grep -q '"1072x1448';
 else
     aviso "screen is not 1072x1448: KAP in the dropdown menu is only made for the PW4"
 fi
-if [ -f /mnt/us/koreader/reader.lua ] && [ -f /mnt/us/koreader/luajit ]; then
-    bien "KOReader in /mnt/us/koreader (for the full app, KAP.sh)"
-else
-    aviso "KOReader is not in /mnt/us/koreader: the full app (KAP.sh) will not open; the dropdown menu will"
-fi
-
 decir "2. KAP files"
+# lo común: kapd, el menú desplegable y los decodificadores (sin ellos no hay KAP)
 for f in bin/kapd bin/kap-mp3dec bin/kap-aacdec bin/kap-play.sh bin/kap-radio.sh bin/kap-menu \
-    kap.sh kap-menu.sh emisoras-sugeridas.txt sistema/kapd.conf app/kap_app.lua app/bsh_arranque.lua; do
+    kap-menu.sh emisoras-sugeridas.txt sistema/kapd.conf; do
     [ -f "${DIR}/$f" ] || error "$DIR/$f is missing"
 done
-for f in "KAP.sh"; do
-    [ -f "/mnt/us/documents/$f" ] && bien "launcher /mnt/us/documents/$f" || aviso "launcher /mnt/us/documents/$f is missing (copy it over USB)"
+# la app de pantalla completa: la de KOReader (kap.sh + app/) o KAP Native (native/, sin
+# KOReader). Vale cualquiera de las dos, o las dos; sin ninguna queda el menú desplegable.
+APPS=0
+if [ -f "${DIR}/kap.sh" ] && [ -f "${DIR}/app/kap_app.lua" ] && [ -f "${DIR}/app/bsh_arranque.lua" ]; then
+    APPS=$((APPS + 1))
+    bien "app: KAP on KOReader (kap.sh)"
+    if [ -f /mnt/us/koreader/reader.lua ] && [ -f /mnt/us/koreader/luajit ]; then
+        bien "KOReader in /mnt/us/koreader (needed by that app)"
+    else
+        aviso "KOReader is not in /mnt/us/koreader: the KOReader app will not open (KAP Native and the dropdown menu don't need it)"
+    fi
+fi
+if [ -f "${DIR}/native/kap-native" ] && [ -f "${DIR}/native/kap-native.sh" ]; then
+    APPS=$((APPS + 1))
+    bien "app: KAP Native (native/, no KOReader needed)"
+fi
+[ $APPS -gt 0 ] || aviso "no full-screen app found (kap.sh + app/, or native/): only the dropdown menu will control KAP"
+# el lanzador de la biblioteca: qué abre
+for f in "KAP.sh" "KAP Native.sh"; do
+    l="/mnt/us/documents/$f"
+    [ -f "$l" ] || continue
+    if grep -q 'native/kap-native.sh' "$l"; then
+        [ -f "${DIR}/native/kap-native.sh" ] && bien "launcher $l (opens KAP Native)" || aviso "launcher $l opens KAP Native, but $DIR/native is missing"
+    elif grep -q 'kap/kap.sh' "$l"; then
+        [ -f "${DIR}/kap.sh" ] && bien "launcher $l (opens the KOReader app)" || aviso "launcher $l opens the KOReader app, but $DIR/kap.sh is missing"
+    fi
 done
+[ -f /mnt/us/documents/KAP.sh ] || [ -f "/mnt/us/documents/KAP Native.sh" ] \
+    || aviso "no KAP launcher in /mnt/us/documents (copy KAP.sh or KAP Native.sh over USB)"
 if [ "$MODO" = "instalar" ]; then
     chmod +x "${DIR}"/bin/* "${DIR}"/*.sh 2>/dev/null
+    [ -d "${DIR}/native" ] && chmod +x "${DIR}/native/kap-native" "${DIR}/native/kap-native.sh" 2>/dev/null
 fi
 [ -d /mnt/us/music ] || { [ "$MODO" = "instalar" ] && mkdir -p /mnt/us/music && bien "created /mnt/us/music (put your MP3s there)"; }
 # la lista de emisoras es del usuario (la edita KAP): solo se crea si no está, con las marcadas «+»
