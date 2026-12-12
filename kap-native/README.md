@@ -117,3 +117,7 @@ Same as KAP: **GNU AGPL v3** ([LICENSE](../LICENSE)). It includes:
 - **Inter** (font): SIL Open Font License 1.1 (`install/kap/native/LICENSE-Inter.txt`).
 - **Symbols Nerd Font** (`symbols.ttf`, icons in *More*): MIT
   (`install/kap/native/LICENSE-symbols.txt`).
+
+**Thanks to [Zig](https://ziglang.org)**, which does the cross-compilation: `zig cc` builds LVGL
+and KAP Native for the Kindle (ARMv7 hard-float, musl, static) from any computer, with nothing
+else to install. It made this version much easier to build.

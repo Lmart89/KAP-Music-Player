@@ -150,5 +150,13 @@ KAP es software libre bajo la **GNU AGPL v3** ([LICENSE](LICENSE)). Incluye:
 
 KOReader (AGPL v3) se usa ya instalado en el Kindle; KAP no lo trae ni lo modifica.
 
+### Gracias a Zig
+
+Todos los programas nativos de KAP (kapd, kap-menu, los decodificadores de MP3 y AAC y KAP
+Native) se compilan para el Kindle desde otro equipo con **[Zig](https://ziglang.org)**. Su
+`zig cc` trae un compilador de C y la biblioteca de C para los Kindle ARM en una sola descarga, en
+Windows, macOS o Linux, sin montar un entorno de compilación para Kindle. Nos facilitó mucho el
+trabajo: gracias al proyecto Zig y a quienes lo hacen.
+
 KAP no está afiliado a Amazon ni respaldado por Amazon. Kindle es una marca de Amazon.com, Inc.
 Hacer jailbreak y modificar el Kindle es bajo tu propio riesgo.
