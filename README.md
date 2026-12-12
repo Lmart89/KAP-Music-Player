@@ -112,14 +112,30 @@ The full report is saved to `kap/instalar.log`.
 - **Uninstall:** `sh /mnt/us/kap/instalar.sh --remove` stops KAP and removes the boot task.
   Then delete the `kap` folder and the two launchers by USB. Your music is not touched.
 
+## KAP Native (preview): the app in C with LVGL, without KOReader
+
+**[`kap-native/`](kap-native/README.md)** holds a second version of the KAP app, written in C
+with [LVGL](https://lvgl.io) instead of running on KOReader. It talks to the same kapd and uses
+the same stations, playlists and settings, so it can be installed next to the regular app.
+
+- **No KOReader needed:** one small native program draws the screens directly.
+- **Smoother touch response** and partial refresh of only what changes.
+- **Same screens and design:** *Playing*, *Songs*, *Radio*, *More*.
+- **A few behaviour changes:** tapping a song keeps you on the list; *Play* and *Shuffle* in the
+  song lists work in place (*Play* becomes *Pause* / *Resume*); radio stations can show their
+  logo.
+
+It is a preview, tested only on the Paperwhite 4. The comparison table, installation and build
+steps are in **[kap-native/README.md](kap-native/README.md)**.
+
 ## More
 
 - **[INSTALL.md](INSTALL.md)** ([INSTALAR.md](INSTALAR.md) in Spanish): the detailed guide with logs, troubleshooting,
   building from source (Zig, Python + Pillow, LuaJIT for the tests) and packaging
   (`python -X utf8 empaquetar.py`).
 - Folders: `kap/` (what goes to the Kindle), `documents/` (library launchers), `nativo/kapd` and
-  `nativo/kapmenu` (the native programs, C), `mp3dec/` and `aacdec/` (decoders), `logo/`,
-  `pruebas/` (tests).
+  `nativo/kapmenu` (the native programs, C), `kap-native/` (KAP Native, the LVGL app),
+  `mp3dec/` and `aacdec/` (decoders), `logo/`, `pruebas/` (tests).
 
 ## License
 
@@ -131,6 +147,7 @@ KAP is free software under the **GNU AGPL v3** ([LICENSE](LICENSE)). It includes
   Nero AG, www.nero.com.
 - **Inter** (the app's font, `kap/app/fonts/`): SIL Open Font License 1.1.
 - **Noto Sans** glyphs (dropdown menu text): SIL Open Font License 1.1.
+- **LVGL** (inside KAP Native's binary): MIT. **Symbols Nerd Font** (KAP Native's icons): MIT.
 
 KOReader (AGPL v3) is used as already installed on the Kindle; it is not included or modified.
 

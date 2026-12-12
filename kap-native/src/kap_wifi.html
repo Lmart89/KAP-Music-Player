@@ -1,0 +1,119 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Songs · KAP</title>
+<!-- KAP nativo: la página de «Songs over Wi-Fi» (la sirve kap_wifi.c). Copiada de la app de
+     KOReader (kap_wifi.lua); los posibles duplicados se calculan aquí, en el navegador. -->
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;color:#1d1d1f;background:#f5f5f7}
+header{background:#fff;border-bottom:1px solid #e3e3e8;display:flex;align-items:center;gap:12px;padding:14px 18px}
+header svg{width:44px;height:44px;flex:none}
+header button{margin-left:auto;font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid #c4c4cc;background:#fff;cursor:pointer}
+header b{font-size:20px}header span{color:#6e6e73;font-size:14px}
+main{max-width:860px;margin:0 auto;padding:16px}
+.subir{border:2px dashed #b0b0b8;border-radius:12px;padding:18px;text-align:center;background:#fff}
+.subir.encima{border-color:#111;background:#f0f0f2}
+.subir label{display:inline-block;padding:10px 18px;border-radius:8px;background:#111;color:#fff;cursor:pointer;font-weight:600}
+.subir input{display:none}
+.ayuda{font-size:14px;color:#6e6e73;margin-top:8px}
+#cola .item{background:#fff;border-radius:10px;padding:10px 14px;margin-top:8px;font-size:14px}
+.barra{height:8px;background:#e8e8ed;border-radius:5px;overflow:hidden;margin-top:6px}
+.barra div{height:100%;width:0;background:#111;transition:width .2s}
+.item.ok .barra div{background:#1b8a3a}.item.mal .barra div{background:#b3261e}
+.item.mal{color:#b3261e}
+.acciones{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:18px 0 10px}
+.acciones button{font-size:14px;padding:8px 14px;border-radius:8px;border:1px solid #c4c4cc;background:#fff;cursor:pointer}
+.acciones button.peligro{background:#b3261e;border-color:#b3261e;color:#fff}
+.acciones button:disabled{opacity:.4;cursor:default}
+.resumen{color:#6e6e73;font-size:14px;margin-left:auto}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}
+td{padding:10px 10px;border-top:1px solid #eee;font-size:15px;vertical-align:middle}
+tr:first-child td{border-top:0}
+td.c{width:34px}td.c input{width:18px;height:18px}
+td.n{word-break:break-word}
+td.t{color:#777;font-size:13px;white-space:nowrap;text-align:right}
+td.e button{border:0;background:none;color:#b3261e;font-size:14px;cursor:pointer;white-space:nowrap}
+.et{display:inline-block;font-size:12px;border-radius:10px;padding:1px 8px;margin-left:6px;vertical-align:1px}
+.et.son{background:#111;color:#fff}.et.dup{background:#fff4e5;color:#8a5300;border:1px solid #f0c27b}
+tr.dup td{background:#fffaf2}
+.vacia{padding:20px;text-align:center;color:#777;background:#fff;border-radius:12px}
+#aviso{display:none;background:#fff4e5;border:1px solid #f0c27b;border-radius:12px;padding:14px 16px;margin-top:14px;color:#5c3b00}
+</style></head><body>
+<header><svg viewBox="0 0 120 120" aria-hidden="true"><rect width="120" height="120" rx="26" fill="#111"/><ellipse cx="42" cy="82" rx="14" ry="11" transform="rotate(-20 42 82)" fill="#fff"/><rect x="50" y="28" width="7" height="54" fill="#fff"/><path d="M53 30 Q74 34 72 56" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round"/><path d="M84 48 A18 18 0 0 1 84 76" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M95 38 A30 30 0 0 1 95 86" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>
+<div><b>KAP</b><br><span>Songs on the Kindle</span></div><button id="salir">Sign out</button></header>
+<main>
+<div class="subir"><label>Upload songs (MP3)<input type="file" id="archivo" multiple accept=".mp3,audio/mpeg"></label>
+<div class="ayuda">or drag them here · the Kindle keeps playing music</div></div>
+<div id="cola"></div>
+<div id="aviso"><b>Lost the connection to the Kindle.</b> In KAP, open More → Songs over Wi-Fi again, reload this page and type the new code.</div>
+<div class="acciones"><button id="dups" disabled>Select duplicates</button>
+<button id="borrar" class="peligro" disabled>Delete selected</button>
+<span class="resumen" id="resumen"></span></div><div id="tabla"></div>
+<script>
+const $=s=>document.querySelector(s),cola=$('#cola'),tabla=$('#tabla'),resumen=$('#resumen');
+let archivos=[],ocupado=false,pendientes=[];
+const tam=b=>b<1048576?Math.round(b/1024)+' KB':(b/1048576).toFixed(1)+' MB';
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// lo que queda de un nombre para comparar: sin extensión, número de pista, «(1)», «- copia»…
+function clave(n){let t=n.toLowerCase().replace(/\.[^.]+$/,'');const s=t.replace(/^\d+\s*[-._]?\s+/,'');if(s)t=s;
+for(let i=0;i<3;i++){const a=t;t=t.replace(/\s*\(\d+\)\s*$/,'').replace(/\s*\[\d+\]\s*$/,'')
+.replace(/\s*[-_]?\s*cop[iy][ae]?\s*\d*\s*$/,'').replace(/\s*[-_]\s*\d+\s*$/,'');if(t==a)break}
+return t.replace(/[\s!-\/:-@\[-`{-~]+/g,' ').trim()}
+// posibles duplicados: el mismo tamaño o el mismo nombre; en cada grupo se conserva el de nombre más corto
+function duplicados(l){const p=l.map((_,i)=>i),r=i=>{while(p[i]!=i)i=p[i];return i},u=(a,b)=>{p[r(a)]=r(b)};
+const pt=new Map(),pk=new Map();
+l.forEach((a,i)=>{const k=clave(a.n);if(a.t>0){if(pt.has(a.t))u(i,pt.get(a.t));else pt.set(a.t,i)}
+if(k){if(pk.has(k))u(i,pk.get(k));else pk.set(k,i)}});
+const g=new Map();l.forEach((a,i)=>{const k=r(i);if(!g.has(k))g.set(k,[]);g.get(k).push(i)});
+for(const x of g.values())if(x.length>1){x.sort((a,b)=>l[a].n.length-l[b].n.length||(l[a].n<l[b].n?-1:1));
+x.forEach((i,j)=>{l[i].dup=true;l[i].conservar=j==0})}}
+function sinConexion(){$('#aviso').style.display='block'}
+async function cargar(){let r;try{r=await fetch('/lista',{cache:'no-store'})}catch(e){sinConexion();return}
+if(r.status==403){location.reload();return}const d=await r.json();archivos=d.archivos;duplicados(archivos);pintar(d)}
+function pintar(d){const dups=archivos.filter(a=>a.dup&&!a.conservar).length;
+let total=archivos.reduce((s,a)=>s+a.t,0);
+resumen.textContent=archivos.length+' songs · '+tam(total)+(d.libre!=null?' · free '+tam(d.libre):'');
+$('#dups').disabled=!dups;$('#dups').textContent='Select duplicates'+(dups?' ('+dups+')':'');
+if(!archivos.length){tabla.innerHTML='<div class="vacia">No songs yet</div>';marcar();return}
+tabla.innerHTML='<table>'+archivos.map((a,i)=>'<tr class="'+(a.dup?'dup':'')+'"><td class="c">'+(a.sonando?'':'<input type="checkbox" data-i="'+i+'">')
++'</td><td class="n">'+esc(a.n)+(a.sonando?'<span class="et son">in the player</span>':'')
++(a.dup?'<span class="et dup">'+(a.conservar?'has a copy':'possible duplicate')+'</span>':'')
++'</td><td class="t">'+tam(a.t)+'</td><td class="e">'+(a.sonando?'':'<button data-i="'+i+'">Delete</button>')+'</td></tr>').join('')+'</table>';
+tabla.querySelectorAll('input').forEach(c=>c.onchange=marcar);
+tabla.querySelectorAll('button').forEach(b=>b.onclick=()=>eliminar([archivos[b.dataset.i].n]));marcar()}
+function elegidos(){return Array.from(tabla.querySelectorAll('input:checked')).map(c=>archivos[c.dataset.i].n)}
+function marcar(){const n=elegidos().length;$('#borrar').disabled=!n;$('#borrar').textContent='Delete selected'+(n?' ('+n+')':'')}
+$('#dups').onclick=()=>{tabla.querySelectorAll('input').forEach(c=>{const a=archivos[c.dataset.i];c.checked=a.dup&&!a.conservar});marcar()};
+$('#borrar').onclick=()=>eliminar(elegidos());
+async function eliminar(nombres){if(!nombres.length)return;
+if(!confirm(nombres.length==1?'Delete “'+nombres[0]+'” from the Kindle?':'Delete '+nombres.length+' songs from the Kindle?'))return;
+let mal=[];for(const n of nombres){try{const r=await fetch('/eliminar?n='+encodeURIComponent(n),{method:'POST'});
+if(r.status==403){location.reload();return}if(r.status!=200)mal.push(n+' ('+(await r.text())+')')}catch(e){sinConexion();break}}
+if(mal.length)alert('Not deleted:\n'+mal.join('\n'));cargar()}
+function item(nombre){const d=document.createElement('div');d.className='item';d.innerHTML='<span></span><div class="barra"><div></div></div>';
+d.querySelector('span').textContent=nombre;cola.prepend(d);
+return{pon(t,p,c){d.querySelector('span').textContent=nombre+' — '+t;d.querySelector('.barra div').style.width=p+'%';if(c)d.className='item '+c}}}
+function put(url,f,it){return new Promise(ok=>{const x=new XMLHttpRequest();x.open('PUT',url);
+x.upload.onprogress=e=>{if(e.lengthComputable)it.pon('uploading '+Math.round(e.loaded*100/e.total)+' %',e.loaded*100/e.total)};
+x.onload=()=>ok(x);x.onerror=()=>ok(null);x.send(f)})}
+async function subirUno(f){const it=item(f.name);
+if(!/\.mp3$/i.test(f.name)){it.pon('not an MP3',100,'mal');return}
+let url='/subir?n='+encodeURIComponent(f.name);it.pon('queued',0);
+let x=await put(url,f,it);if(!x){it.pon('connection lost',100,'mal');sinConexion();return}
+if(x.status==409&&x.responseText=='exists'){if(!confirm('“'+f.name+'” already exists. Replace it?')){it.pon('not uploaded (it already existed)',100,'mal');return}
+x=await put(url+'&reemplazar=1',f,it);if(!x){it.pon('connection lost',100,'mal');return}}
+if(x.status==403){location.reload();return}
+if(x.status==200){it.pon('done',100,'ok');cargar()}else it.pon(x.responseText||('error '+x.status),100,'mal')}
+async function subir(lista){pendientes.push(...lista);if(ocupado)return;ocupado=true;
+while(pendientes.length)await subirUno(pendientes.shift());ocupado=false;$('#archivo').value=''}
+$('#archivo').onchange=e=>subir(Array.from(e.target.files));
+const zona=$('.subir');['dragenter','dragover'].forEach(t=>zona.addEventListener(t,e=>{e.preventDefault();zona.classList.add('encima')}));
+['dragleave','drop'].forEach(t=>zona.addEventListener(t,e=>{e.preventDefault();zona.classList.remove('encima')}));
+zona.addEventListener('drop',e=>subir(Array.from(e.dataTransfer.files)));
+$('#salir').onclick=async()=>{try{await fetch('/salir',{method:'POST'})}catch(e){}location.href='/'};
+// cada 3 s: ¿sigue abierta la sesión? Si se cerró desde el Kindle (u otro entró), a la página de entrar
+let caido=false;
+setInterval(async()=>{let r;try{r=await fetch('/ping',{cache:'no-store'})}catch(e){if(!caido){caido=true;sinConexion()}return}
+if(r.status==403){location.href='/';return}if(caido){caido=false;$('#aviso').style.display='none'}},3000);
+cargar();
+</script></main></body></html>

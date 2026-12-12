@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 *.raw
 *.log
+kap-native/build/
+kap-native/lvgl-9.6.0/
