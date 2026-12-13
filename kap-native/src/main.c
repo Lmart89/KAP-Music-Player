@@ -9,6 +9,7 @@
  * - Salida: botón «Salir», Atrás/Inicio, cualquier otro botón físico
  *   (encendido del PW3/PW4) o 5 min sin tocar
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
@@ -17,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "lvgl.h"
@@ -113,7 +115,8 @@ static void dejar_powerd(void) {
 #define BIT(arr, n) ((arr[(n) / (8 * sizeof(long))] >> ((n) % (8 * sizeof(long)))) & 1)
 
 static void abrir_entradas(void) {
-    for (int i = 0; i < 16 && n_ent < MAX_ENT; i++) {
+    /* una plaza queda libre al final: la tubería de powerd va en ent[n_ent] */
+    for (int i = 0; i < 16 && n_ent < MAX_ENT - 1; i++) {
         char ruta[32], nombre[64] = "";
         snprintf(ruta, sizeof ruta, "/dev/input/event%d", i);
         int fd = open(ruta, O_RDONLY | O_NONBLOCK);
@@ -124,7 +127,8 @@ static void abrir_entradas(void) {
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs_bits), abs_bits);
         int t = BIT(abs_bits, ABS_MT_POSITION_X) && fd_tactil < 0;
         if (t) {
-            ioctl(fd, EVIOCGRAB, 1);
+            if (ioctl(fd, EVIOCGRAB, 1) < 0)
+                fprintf(stderr, "táctil %s: no se pudo tomar en exclusiva (%s)\n", ruta, strerror(errno));
             fd_tactil = fd;
         }
         fprintf(stderr, "entrada %s: %s%s\n", ruta, nombre, t ? " (táctil)" : "");
@@ -236,9 +240,13 @@ static void leer_tactil(lv_indev_t *indev, lv_indev_data_t *data) {
     data->continue_reading = toq_ini != toq_fin;
 }
 
-static lv_indev_t *crear_tactil(void) {
+static void leer_ejes(void) {
     if (ioctl(fd_tactil, EVIOCGABS(ABS_MT_POSITION_X), &eje_x) < 0) memset(&eje_x, 0, sizeof eje_x);
     if (ioctl(fd_tactil, EVIOCGABS(ABS_MT_POSITION_Y), &eje_y) < 0) memset(&eje_y, 0, sizeof eje_y);
+}
+
+static lv_indev_t *crear_tactil(void) {
+    leer_ejes();
     lv_indev_t *t = lv_indev_create();
     lv_indev_set_type(t, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(t, leer_tactil);
@@ -289,6 +297,38 @@ static void leer_teclado(lv_indev_t *indev, lv_indev_data_t *data) {
     data->state = cola[cola_ini].abajo ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     cola_ini = (cola_ini + 1) % MAX_COLA;
     data->continue_reading = cola_ini != cola_fin;
+}
+
+/* Vuelve a abrir el táctil y los botones. Al despertar de una suspensión de verdad (con la
+   música en pausa el Kindle sí se suspende) el táctil del PW4 se reinicia y la conexión vieja
+   puede quedar muerta o sin la exclusiva: la app se veía bien pero no hacía caso a los toques.
+   También si una entrada da error. Lo que quedó a medias del táctil se olvida. */
+static lv_indev_t *tactil_lv;   /* el del main */
+
+static void reabrir_entradas(const char *por) {
+    /* si una entrada sigue fallando, no se reabre en bucle (gastaría batería): una vez cada 2 s */
+    static struct timespec ultima;
+    struct timespec ahora;
+    clock_gettime(CLOCK_MONOTONIC, &ahora);
+    if (ultima.tv_sec && ahora.tv_sec - ultima.tv_sec < 2) usleep(2000000);
+    clock_gettime(CLOCK_MONOTONIC, &ultima);
+    fprintf(stderr, "reabro las entradas (%s)\n", por);
+    soltar_botones();
+    for (int i = 0; i < n_ent; i++) close(ent[i].fd);
+    n_ent = 0;
+    fd_tactil = -1;
+    abrir_entradas();
+    if (fd_tactil >= 0) leer_ejes();
+    else fprintf(stderr, "sin táctil al reabrir\n");
+    acaparar_botones();
+    if (fd_powerd >= 0) {          /* la tubería de powerd vuelve detrás de las entradas */
+        ent[n_ent].fd = fd_powerd;
+        ent[n_ent].events = POLLIN;
+        es_tactil[n_ent] = 0;
+    }
+    toq_ini = toq_fin = 0;
+    t_pulsado = u_pulsado = 0;
+    if (tactil_lv) lv_indev_reset(tactil_lv, NULL);
 }
 
 /* Lee los botones. Las teclas de la cruceta van a LVGL; Atrás, Inicio y
@@ -358,6 +398,7 @@ static void evento_powerd(const char *l) {
         dormido = 1;
     } else if (!strncmp(l, "outOfScreenSaver", 16) && dormido) {
         dormido = 0;
+        reabrir_entradas("al despertar");
 #ifdef KAPBOCETO
         kapb_dormir(0);
 #endif
@@ -559,7 +600,7 @@ int main(void) {
 #endif
     lv_indev_t *tactil = NULL;
     if (fd_tactil >= 0) {
-        tactil = crear_tactil();
+        tactil = tactil_lv = crear_tactil();
     } else {
         fprintf(stderr, "sin táctil: se maneja con la cruceta\n");
         acaparar_botones();
@@ -600,6 +641,14 @@ int main(void) {
                 for (int i = 0; i < n_ent; i++)
                     if (ent[i].revents & POLLIN)
                         while (read(ent[i].fd, &basura, sizeof basura) == sizeof basura) {}
+                continue;
+            }
+            /* una entrada que desapareció o falló: se vuelven a abrir todas */
+            int fallo = 0;
+            for (int i = 0; i < n_ent; i++)
+                if (ent[i].revents & (POLLERR | POLLHUP | POLLNVAL)) fallo = 1;
+            if (fallo) {
+                reabrir_entradas("una entrada falló");
                 continue;
             }
             if (leer_botones()) break;

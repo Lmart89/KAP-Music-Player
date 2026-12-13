@@ -64,6 +64,8 @@ on white. Progressive JPEGs are not supported. KAP ships no logos: they belong t
 
 ## Recent changes
 
+- **2026.12.13d:** after waking from sleep with the music paused (when the Kindle really
+  suspends), KAP Native ignored taps. It now reconnects to the touchscreen every time it wakes.
 - **2026.12.13c — important fix, please update:** with KAP Native open, pressing the power button
   froze the Kindle until it restarted by itself. The launcher paused a part of Amazon's system
   (`cvm`) that the power button needs; it no longer does (KOReader doesn't either on these

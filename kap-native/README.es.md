@@ -65,6 +65,9 @@ emisoras.
 
 ## Cambios recientes
 
+- **2026.12.13d:** al despertar con la música en pausa (cuando el Kindle se suspende de verdad),
+  KAP Native no hacía caso a los toques. Ahora vuelve a conectarse a la pantalla táctil cada vez
+  que despierta.
 - **2026.12.13c — arreglo importante, actualiza:** con KAP Native abierta, pulsar el botón de
   encendido congelaba el Kindle hasta que se reiniciaba solo. El lanzador pausaba una parte del
   sistema de Amazon (`cvm`) que el botón necesita; ya no lo hace (KOReader tampoco en estos
