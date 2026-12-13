@@ -349,10 +349,12 @@ void kapb_dormir(int si);   /* kap_boceto.c */
 static void evento_powerd(const char *l) {
     fprintf(stderr, "powerd: %s\n", l);
     if (!strncmp(l, "goingToScreenSaver", 18) && !dormido) {
+        kp_esperar();        /* que no choque con un refresco que aún va */
 #ifdef KAPBOCETO
         kapb_dormir(1);
 #endif
         lv_refr_now(NULL);   /* se pinta ya, una vez; mientras duerme no se refresca nada */
+        kp_esperar();        /* y que termine entero antes de que el Kindle se duerma */
         dormido = 1;
     } else if (!strncmp(l, "outOfScreenSaver", 16) && dormido) {
         dormido = 0;

@@ -62,6 +62,18 @@ Capitals, spaces, punctuation and accents don't matter: `BBN Radio Español.png`
 the big cover on *Playing* while that station plays. PNGs with a transparent background come out
 on white. Progressive JPEGs are not supported. KAP ships no logos: they belong to the stations.
 
+## Recent changes
+
+- **2026.12.13c — important fix, please update:** with KAP Native open, pressing the power button
+  froze the Kindle until it restarted by itself. The launcher paused a part of Amazon's system
+  (`cvm`) that the power button needs; it no longer does (KOReader doesn't either on these
+  models). The power button now puts the Kindle to sleep like the cover, with KAP's sleep screen,
+  and the music goes on. The sleep screen also comes out clean (no faint image of the previous
+  screen) and its logo is drawn at the right size.
+- **2026.12.13b:** closing the cover no longer closes KAP Native: the Kindle sleeps, KAP shows its
+  own sleep screen and the music goes on.
+- **2026.12.13:** updates over Wi-Fi from *More → About KAP → Check for updates*.
+
 ## Install
 
 KAP Native needs **KAP installed first** (see the [main README](../README.md)): it uses kapd.

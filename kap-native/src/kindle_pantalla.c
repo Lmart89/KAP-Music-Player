@@ -192,6 +192,22 @@ void kp_limpiar(void) {
     if (scr) lv_obj_invalidate(scr);     /* que haya un cuadro aunque nada cambie */
 }
 
+/* Espera a que el EPDC termine el último refresco enviado (como mucho lo que tarde la tinta,
+   ~0,5 s en GC16). Para la pantalla de reposo: que nada la corte a medias ni choque con un
+   refresco anterior (dejaba restos de la pantalla de antes). */
+#define IOWR_F(nr, tam) ((3u << 30) | ((uint32_t)(tam) << 16) | ((uint32_t)'F' << 8) | (nr))
+void kp_esperar(void) {
+    if (fbfd < 0 || variante <= 0 || variante == 4 || marcador <= 1) return;
+    if (variante == 1) {                 /* PW2: solo el marcador */
+        uint32_t m = marcador - 1;
+        ioctl(fbfd, IOW_F(0x2F, sizeof m), &m);
+    } else {                             /* Zelda y Rex: marcador + prueba de choque */
+        struct { uint32_t marcador, choque; } d = { marcador - 1, 0 };
+        if (ioctl(fbfd, IOWR_F(0x2F, sizeof d), &d) < 0)
+            fprintf(stderr, "esperar refresco: %s\n", strerror(errno));
+    }
+}
+
 const char *kp_variante(void) {
     static const char *N[] = {"sin probar", "PW2", "Zelda", "Rex", "einkfb"};
     return variante < 0 ? "ninguna" : N[variante];

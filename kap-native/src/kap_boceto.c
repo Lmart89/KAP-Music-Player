@@ -140,7 +140,9 @@ static void dibujar_icono(lv_event_t *e) {
     lv_obj_get_coords(o, &c);
     Lienzo l = {lv_event_get_layer(e), c.x1, c.y1, lv_obj_get_style_text_color(o, LV_PART_MAIN)};
     switch (ic) {
-    case IC_NOTA: /* caja 462: la nota doble de la carátula vacía */
+    case IC_NOTA: /* caja 462: la nota doble de la carátula vacía; en otra caja, a escala */
+        zoom = lv_area_get_width(&c) * 100 / U(462);
+        if (zoom < 1) zoom = 1;
         d_viga(&l, 185, 177, 321, 148, 46);
         d_rect(&l, 185, 160, 204, 312, 0);
         d_rect(&l, 302, 124, 321, 286, 0);

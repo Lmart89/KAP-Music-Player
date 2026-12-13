@@ -14,5 +14,7 @@ const char *kp_variante(void);
 /* Pide un refresco completo GC16 (con parpadeo) de toda la pantalla en el
    próximo cuadro, para limpiar restos tras cerrar diálogos o menús. */
 void kp_limpiar(void);
+/* Espera a que termine el último refresco de tinta enviado. */
+void kp_esperar(void);
 
 #endif

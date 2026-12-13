@@ -63,6 +63,18 @@ lista. Mayúsculas, espacios, signos y tildes no importan: `BBN Radio Español.p
 transparente salen sobre blanco. Los JPEG progresivos no se leen. KAP no trae logos: son de las
 emisoras.
 
+## Cambios recientes
+
+- **2026.12.13c — arreglo importante, actualiza:** con KAP Native abierta, pulsar el botón de
+  encendido congelaba el Kindle hasta que se reiniciaba solo. El lanzador pausaba una parte del
+  sistema de Amazon (`cvm`) que el botón necesita; ya no lo hace (KOReader tampoco en estos
+  modelos). Ahora el botón duerme el Kindle igual que la tapa, con la pantalla de reposo de KAP, y
+  la música sigue. La pantalla de reposo además sale limpia (sin imagen tenue de la pantalla
+  anterior) y su logo se dibuja del tamaño correcto.
+- **2026.12.13b:** cerrar la tapa ya no cierra KAP Native: el Kindle se duerme, KAP muestra su
+  propia pantalla de reposo y la música sigue.
+- **2026.12.13:** actualizaciones por Wi-Fi desde *Más → Acerca de KAP → Buscar actualizaciones*.
+
 ## Instalar
 
 KAP Native necesita **KAP instalado antes** (ver el [README principal](../README.es.md)): usa

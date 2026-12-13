@@ -19,17 +19,16 @@ fi
 PILLOW_OFF="no"
 AWESOME_STOPPED="no"
 BARRA_STOPPED="no"
-CVM_STOPPED="no"
+# cvm (Amazon's framework) is never frozen: the power button goes through it, and with cvm
+# stopped the Kindle hung on the button press until its watchdog restarted it. KOReader doesn't
+# stop it either on these models. An older KAP Native may have left it stopped: resume it.
+killall -CONT cvm 2>/dev/null
 lipc-set-prop com.lab126.pillow disableEnablePillow disable 2>/dev/null && PILLOW_OFF="yes"
 lipc-set-prop com.lab126.pillow interrogatePillow '{"pillowId": "default_status_bar", "function": "nativeBridge.hideMe();"}' 2>/dev/null
 if pidof awesome >/dev/null 2>&1; then
     killall -STOP awesome 2>/dev/null && AWESOME_STOPPED="yes"
     if pidof JunoStatusBarDriver >/dev/null 2>&1; then
         killall -STOP JunoStatusBarDriver 2>/dev/null && BARRA_STOPPED="yes"
-    fi
-    # some firmwares repaint library covers from cvm over the app
-    if pidof cvm >/dev/null 2>&1; then
-        killall -STOP cvm 2>/dev/null && CVM_STOPPED="yes"
     fi
 fi
 # No preventScreenSaver: the Kindle sleeps as usual (cover, power button, timeout). The app
@@ -47,7 +46,6 @@ echo "--- $(date) ---" >>"${LOG}"
 echo "exit: $?" >>"${LOG}"
 
 lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
-[ "${CVM_STOPPED}" = "yes" ] && killall -CONT cvm 2>/dev/null
 [ "${BARRA_STOPPED}" = "yes" ] && killall -CONT JunoStatusBarDriver 2>/dev/null
 [ "${AWESOME_STOPPED}" = "yes" ] && killall -CONT awesome 2>/dev/null
 if [ "${PILLOW_OFF}" = "yes" ]; then
